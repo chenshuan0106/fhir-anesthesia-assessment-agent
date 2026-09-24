@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from typing import Callable, Optional
 
@@ -27,6 +28,11 @@ from .terminology import CONDITION_LABELS_ZH, MEDICATION_CATEGORY_PRIORITY
 
 RECENT_EVENT_WINDOW = timedelta(days=90)
 STALE_LAB_DAYS = 90
+ANTIHYPERTENSIVE_CATEGORIES = ("ace_inhibitor_arb", "beta_blocker", "diuretic")
+# 會影響腎功能或鉀離子的藥物類別
+RENAL_RISK_MED_CATEGORIES = ("ace_inhibitor_arb", "diuretic", "sglt2_inhibitor")
+ACEI_PATTERN = re.compile(r"[a-z]+pril\b", re.IGNORECASE)
+ARB_PATTERN = re.compile(r"[a-z]+sartan\b", re.IGNORECASE)
 
 
 def _fmt(v: Optional[float], unit: str = "") -> str:
@@ -72,6 +78,26 @@ def _gender_item(s: PatientSnapshot, label: str, gender: str) -> ScoreItem:
     if s.gender not in ("male", "female"):
         return ScoreItem(label=label, met=None, source="missing", evidence="FHIR 無性別資料")
     return ScoreItem(label=label, met=s.gender == gender, source="fhir", evidence=s.gender)
+
+
+def _hypertension_item(s: PatientSnapshot) -> ScoreItem:
+    """STOP-BANG P 為「高血壓或接受高血壓治療」。
+
+    無高血壓診斷但使用降壓藥時無法確定：ACEI/ARB、利尿劑也常用於腎臟或心臟保護，故列為待確認。
+    """
+    label = "P 高血壓（或接受治療）"
+    item = _cond_item(s, label, "hypertension")
+    if item.met:
+        return item
+    meds = [m.name for cat in ANTIHYPERTENSIVE_CATEGORIES for m in s.meds_in(cat)]
+    if meds:
+        return ScoreItem(
+            label=label,
+            met=None,
+            source="missing",
+            evidence=f"無高血壓診斷，但使用 {'、'.join(meds)}（可能為腎臟/心臟保護），請確認",
+        )
+    return item
 
 
 def _finalize(
@@ -242,7 +268,7 @@ def stop_bang(s: PatientSnapshot, q: Questionnaire) -> ScoreResult:
         _answer_item("S 大聲打鼾", q.snoring),
         _answer_item("T 白天疲倦", q.tired),
         _answer_item("O 被觀察到呼吸中止", q.observed_apnea),
-        _cond_item(s, "P 高血壓", "hypertension"),
+        _hypertension_item(s),
         _value_item("B BMI > 35", bmi, lambda v: v > 35, _fmt(bmi)),
         _value_item("A 年齡 > 50", s.age, lambda v: v > 50, f"{s.age} 歲"),
         ScoreItem(label="N 頸圍 > 40 cm", met=None, source="missing", evidence="未提供")
@@ -347,6 +373,15 @@ def build_alerts(s: PatientSnapshot, surgery: SurgeryInfo) -> list[Alert]:
             reaction = f"（反應：{'、'.join(a.reactions)}）" if a.reactions else ""
             add("high" if a.criticality == "high" else "moderate", "過敏", f"{a.substance} 過敏{reaction}")
 
+    raas = [m.name for m in s.meds_in("ace_inhibitor_arb")]
+    if any(ACEI_PATTERN.search(n) for n in raas) and any(ARB_PATTERN.search(n) for n in raas):
+        add(
+            "high",
+            "藥物交互作用",
+            f"同時使用 ACEI 與 ARB（{'、'.join(raas)}）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；"
+            "請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能",
+        )
+
     anticoag = s.meds_in("vitamin_k_antagonist") + s.meds_in("doac") + s.meds_in("heparin") + s.meds_in("antiplatelet")
     if anticoag:
         names = "、".join(m.name for m in anticoag)
@@ -405,13 +440,29 @@ def build_alerts(s: PatientSnapshot, surgery: SurgeryInfo) -> list[Alert]:
     if s.meds_in("maoi"):
         add("high", "藥物交互作用", "使用 MAOI：避免 meperidine 與間接型交感神經作用劑（如 ephedrine）")
 
-    # 資料完整性
+    # 資料完整性：腎臟病或使用影響腎功能/鉀離子藥物者，缺 Creatinine / K 提升為 moderate
+    renal_reasons = (["腎臟疾病"] if s.has("chronic_kidney_disease") or s.has("dialysis") else []) + [
+        m.name for cat in RENAL_RISK_MED_CATEGORIES for m in s.meds_in(cat)
+    ]
+    missing_renal: list[str] = []
     for key, label in (("hemoglobin", "Hb"), ("platelets", "血小板"), ("creatinine", "Creatinine"), ("potassium", "K")):
         m = s.measurements.get(key)
+        renal_lab = key in ("creatinine", "potassium") and bool(renal_reasons)
         if m is None:
-            add("info", "資料缺漏", f"查無 {label} 檢驗結果")
+            if renal_lab:
+                missing_renal.append(label)
+            else:
+                add("info", "資料缺漏", f"查無 {label} 檢驗結果")
         elif m.days_old is not None and m.days_old > STALE_LAB_DAYS:
-            add("info", "資料時效", f"{label} 為 {m.days_old} 天前結果，建議更新")
+            add("moderate" if renal_lab else "info", "資料時效", f"{label} 為 {m.days_old} 天前結果，建議更新")
+    if missing_renal:
+        add(
+            "moderate",
+            "資料缺漏",
+            f"查無 {'、'.join(missing_renal)} 檢驗結果；病人有{'、'.join(renal_reasons)}，建議術前檢驗",
+        )
+    if s.has("diabetes") and s.value("hba1c") is None and s.value("glucose") is None:
+        add("info", "資料缺漏", "糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗")
     if s.bmi is None:
         add("info", "資料缺漏", "查無身高/體重，無法計算 BMI")
 
