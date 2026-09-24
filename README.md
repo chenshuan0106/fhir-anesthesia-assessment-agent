@@ -1,2 +1,151 @@
 # fhir-anesthesia-assessment-agent
+
 A FHIR-based agent for supporting preoperative anesthesia assessment.
+
+串接 FHIR R4 的麻醉前評估 agent：自動從院內 FHIR 伺服器蒐集病人資料，計算麻醉風險，產生給麻醉科醫師的中文摘要，並可將結果以 `preliminary` 狀態寫回 FHIR。可獨立以 REST API / CLI 使用，也可以作為 **Dify Agent 的自訂工具**，讓 LLM 在對話中呼叫。
+
+> ⚠️ 本系統僅供臨床決策輔助。ASA 分級為「建議」，所有結果都必須由麻醉科醫師確認，不能取代臨床判斷。
+
+## 流程
+
+```
+            ┌──────────────── FHIR R4 Server ────────────────┐
+            │ Patient  Condition  MedicationRequest/Statement │
+            │ AllergyIntolerance  Observation (vitals/labs)   │
+            └───────────────┬───────────────────▲─────────────┘
+                   1. 平行查詢 │                   │ 5.（可選）transaction 寫回
+                            ▼                   │   Observation(ASA) + RiskAssessment
+  2. 萃取 PatientSnapshot（代碼比對、單位換算、取最新值）
+                            ▼
+  3. 規則式評分：ASA 建議 / RCRI / STOP-BANG / Apfel / 氣道 / 警示 / 用藥調整 / 禁食
+                            ▼
+  4. 中文摘要（固定格式） ＋（可選）Dify LLM 敘述
+```
+
+## 評估內容
+
+| 項目 | 資料來源 | 說明 |
+|---|---|---|
+| ASA 身體狀態建議 | Condition、BMI、HbA1c、Creatinine、LVEF、吸菸 | 依 ASA 範例規則化近似；近 3 個月 MI/CVA → IV；緊急手術加註 E；附判斷理由 |
+| RCRI | Condition、胰島素用藥、Creatinine、手術類別 | 風險值採 Duceppe 2017（CCS）：0→3.9%、1→6.0%、2→10.1%、≥3→15% |
+| STOP-BANG | 高血壓、BMI、年齡、性別 ＋ 問卷（打鼾/疲倦/呼吸中止/頸圍） | 缺問卷時顯示風險範圍與待補項目數 |
+| Apfel PONV | 性別、吸菸狀態、PONV/暈動症病史、術後鴉片類 | 0–4 分 → 10/21/39/61/79% |
+| 氣道 | 困難插管病史、Mallampati、BMI、OSA、懷孕 | 困難氣道準備提示 |
+| 警示 | 過敏、抗凝/抗血小板、血壓、SpO2、Hb、血小板、INR、K、Na、eGFR、血糖、惡性高熱、MAOI… | 分 high / moderate / info，並提示資料缺漏或過舊（>90 天） |
+| 用藥調整 | MedicationRequest / MedicationStatement（ATC 或學名） | Warfarin、DOAC、LMWH、抗血小板、胰島素、SGLT2i、GLP-1 RA、ACEI/ARB、β-blocker 等 |
+| 禁食指示 | — | ASA 禁食指引；GLP-1 RA、糖尿病額外提醒 |
+
+代碼集（LOINC、SNOMED CT、ICD-10/ICD-10-CM、ATC ＋ 中英文關鍵字）集中在 [`anesthesia_agent/terminology.py`](anesthesia_agent/terminology.py)，可依院內術語或 TW Core IG 擴充。
+
+## 快速開始
+
+```bash
+pip install -r requirements.txt
+cp .env.example .env        # 設定 FHIR_BASE_URL 等
+
+# REST API
+uvicorn app:app --reload --port 8000
+# 互動式文件：http://localhost:8000/docs
+
+# CLI
+python -m anesthesia_agent.cli <patient_id> \
+  --procedure "Laparoscopic colectomy" --date 2026-10-01 \
+  --high-risk-surgery --opioids --mallampati 2
+```
+
+Docker：
+
+```bash
+docker build -t fhir-anesthesia-agent .
+docker run --env-file .env -p 8000:8000 fhir-anesthesia-agent
+```
+
+## API
+
+| Method | Path | 說明 |
+|---|---|---|
+| `GET` | `/health` | 健康檢查 |
+| `GET` | `/patients/{patient_id}/snapshot` | 病人麻醉相關資料摘要 |
+| `POST` | `/assessments` | 執行完整評估 |
+| `GET` | `/openapi-dify.json` | 給 Dify 自訂工具匯入的 OpenAPI schema |
+
+`POST /assessments` 範例：
+
+```json
+{
+  "patient_id": "123",
+  "surgery": {
+    "procedure": "Laparoscopic colectomy",
+    "scheduled_date": "2026-10-01",
+    "high_risk_surgery": true,
+    "emergency": false,
+    "anesthesia_type": "general",
+    "postoperative_opioids": true
+  },
+  "questionnaire": { "snoring": true, "mallampati": 2, "neck_circumference_cm": 42 },
+  "include_narrative": false,
+  "write_back": false
+}
+```
+
+回應包含 `asa`、`scores`（RCRI / STOP-BANG / Apfel，每項列出命中與資料不足的項目）、`airway`、`alerts`、`medication_advice`、`fasting_instructions`、`summary`（中文摘要）與 `disclaimer`。
+
+### 寫回 FHIR
+
+`write_back: true` 時以一個 transaction Bundle 建立：
+
+- `Observation`（`status: preliminary`）：ASA 建議，值為 SNOMED CT ASA class 代碼
+- `RiskAssessment`（`status: preliminary`）：各分數的 `prediction`（含 `probabilityDecimal`），`basis` 指回 ASA Observation 與評估所依據的 Condition / Medication / Observation
+
+寫回失敗不影響評估結果，會在 `write_back.error` 回報。
+
+## 串接 Dify Agent
+
+1. 部署本服務，設定 `PUBLIC_BASE_URL`（Dify 需能連線）與 `AGENT_API_KEY`。
+2. Dify →「工具」→「自訂」→ 建立自訂工具，從 URL 匯入 `https://<your-host>/openapi-dify.json`。
+3. 驗證方式選「API Key」，Header 為 `Authorization`，值為 `Bearer <AGENT_API_KEY>`。
+4. 在 Agent 應用中加入 `assessAnesthesiaRisk` 與 `getPatientSnapshot` 兩個工具，即可用自然語言要求「幫病人 123 做麻醉前評估，明天做腹腔鏡大腸切除」。
+
+若要由本服務主動產生 LLM 敘述（`include_narrative: true`），另建一個 Dify chat app，並設定 `ANESTHESIA_DIFY_BASE_URL` / `ANESTHESIA_DIFY_API_KEY`。送出的資料會移除姓名與出生日期；Dify 失敗時 `narrative` 為 `null`，不影響其他結果。
+
+## 安全與隱私
+
+- 設定 `AGENT_API_KEY` 保護含病人資料的端點；正式環境請置於院內網路並使用 HTTPS。
+- FHIR 存取使用 `FHIR_AUTH_TOKEN`（Bearer）；如需 SMART Backend Services，可由外部取得 token 後注入。
+- 服務不將病人資料寫入 log。
+- LLM 敘述建議使用院內自架 Dify / 模型。
+
+## 開發
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+pytest -q
+```
+
+測試使用 `httpx.MockTransport` 模擬 FHIR 伺服器（含分頁、`_include`、單位換算、refuted / resolved 紀錄排除、transaction 寫回），不需網路。
+
+## 專案結構
+
+```
+app.py                         FastAPI 服務
+anesthesia_agent/
+  agent.py                     評估流程編排
+  fhir_client.py               非同步 FHIR R4 client（read / search 分頁 / transaction）
+  extract.py                   FHIR 資源 → PatientSnapshot
+  terminology.py               臨床代碼集與比對
+  scoring.py                   ASA / RCRI / STOP-BANG / Apfel / 警示 / 用藥 / 禁食
+  narrative.py                 中文摘要與 Dify 敘述
+  fhir_writer.py               寫回用 transaction Bundle
+  models.py                    Pydantic 模型
+  cli.py                       命令列工具
+tests/                         pytest
+```
+
+## 參考文獻
+
+- ASA Physical Status Classification System (2020)
+- Lee TH, et al. *Circulation* 1999;100:1043–9（RCRI）；Duceppe E, et al. *Can J Cardiol* 2017;33:17–32
+- Chung F, et al. *Anesthesiology* 2008;108:812–21；*Chest* 2016;149:631–8（STOP-BANG）
+- Apfel CC, et al. *Anesthesiology* 1999;91:693–700
+- ASA Practice Guidelines for Preoperative Fasting (2017, 2023)
+- ASRA Pain Medicine: Regional Anesthesia in the Patient Receiving Antithrombotic or Thrombolytic Therapy (4th ed.)
