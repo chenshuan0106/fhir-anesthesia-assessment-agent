@@ -75,7 +75,8 @@ def build_summary(
     if med_advice:
         lines.append("【用藥調整】" + "；".join(f"{m.medication}：{m.advice}" for m in med_advice))
 
-    limits = [a.message for a in alerts if a.category in ("資料缺漏", "資料時效")]
+    # moderate 等級的缺漏已列在【注意事項】，這裡只收 info 等級，避免重複
+    limits = [a.message for a in alerts if a.category in ("資料缺漏", "資料時效") and a.severity == "info"]
     if s.unclassified_conditions:
         limits.append("未能自動分類的診斷：" + "、".join(s.unclassified_conditions))
     if asa.suggested_class == 1:

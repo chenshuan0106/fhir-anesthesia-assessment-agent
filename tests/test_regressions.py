@@ -151,3 +151,90 @@ async def test_fhir_connection_error_is_fhir_error(settings):
     with pytest.raises(FhirError) as e:
         await agent.snapshot("4202")
     assert e.value.status_code == 502
+
+
+# --------------------------------------------------------------------------
+# HAPI 病人 4202 實際回應（2026/09/24 本機重測）
+# --------------------------------------------------------------------------
+def text_cond(cid, text, clinical="active"):
+    return {
+        "resourceType": "Condition",
+        "id": cid,
+        "code": {"text": text},
+        "clinicalStatus": {"coding": [{"code": clinical}]},
+    }
+
+
+def text_med(rtype, mid, text):
+    return {"resourceType": rtype, "id": mid, "status": "active", "medicationCodeableConcept": {"text": text}}
+
+
+HAPI_4202 = dict(
+    patient={"resourceType": "Patient", "id": "4202", "gender": "male", "birthDate": "1964-03-15"},
+    conditions=[
+        text_cond("4205", "kidney biopsy (membranous nephropathy) - 2 years ago", "resolved"),
+        text_cond("4207", "laparoscopic cholecystectomy - 5 years ago", "resolved"),
+        text_cond("4208", "diabetic nephropathy stage 3a"),
+        text_cond("4210", "membranous nephropathy"),
+    ],
+    meds=[
+        text_med("MedicationRequest", "100441", "Lisinopril 10 MG"),
+        text_med("MedicationRequest", "100456", "Lisinopril 10 MG"),
+        text_med("MedicationStatement", "4212", "empagliflozin 10mg daily"),
+        text_med("MedicationStatement", "4214", "losartan 50mg daily"),
+        text_med("MedicationStatement", "4216", "torsemide 10mg daily"),
+    ],
+)
+
+
+def _hapi_4202():
+    d = HAPI_4202
+    snap = build_snapshot(d["patient"], d["conditions"], d["meds"], [], [], REF)
+    req = AssessmentRequest(
+        patient_id="4202",
+        surgery=SurgeryInfo(scheduled_date=REF, high_risk_surgery=True, postoperative_opioids=True),
+        questionnaire=Questionnaire(snoring=True, mallampati=2, neck_circumference_cm=42),
+    )
+    return assess_snapshot(snap, req)
+
+
+def test_hapi_4202_matches_verified_output():
+    r = _hapi_4202()
+    assert r.asa.suggested_class == 3
+    assert [c.categories for c in r.patient.conditions] == [
+        [], [], ["chronic_kidney_disease", "diabetes"], ["chronic_kidney_disease"]
+    ]
+
+
+def test_hapi_4202_dual_raas_blockade_alert():
+    r = _hapi_4202()
+    alert = next(a for a in r.alerts if "雙重 RAAS" in a.message)
+    assert alert.severity == "high"
+    assert "Lisinopril 10 MG" in alert.message and "losartan 50mg daily" in alert.message
+
+
+def test_single_raas_agent_has_no_dual_alert():
+    snap = build_snapshot(HAPI_4202["patient"], [], [text_med("MedicationRequest", "1", "losartan 50mg")], [], [], REF)
+    r = assess_snapshot(snap, AssessmentRequest(patient_id="4202"))
+    assert not any("雙重 RAAS" in a.message for a in r.alerts)
+
+
+def test_hapi_4202_stop_bang_p_is_uncertain_not_negative():
+    r = _hapi_4202()
+    sb = next(s for s in r.scores if s.name == "STOP-BANG")
+    p = next(i for i in sb.items if i.label.startswith("P "))
+    assert p.met is None and p.source == "missing"
+    assert "torsemide" in p.evidence
+    assert (sb.score, sb.max_possible_score) == (4, 8)
+
+
+def test_hapi_4202_missing_renal_labs_escalated():
+    r = _hapi_4202()
+    missing = {a.message.split("；")[0]: a.severity for a in r.alerts if a.category == "資料缺漏"}
+    assert missing["查無 Creatinine、K 檢驗結果"] == "moderate"
+    assert missing["查無 Hb 檢驗結果"] == "info"
+    assert any("HbA1c" in a.message for a in r.alerts)
+    # moderate 的缺漏列在【注意事項】，不在【資料限制】重複
+    limits = next(line for line in r.summary.splitlines() if line.startswith("【資料限制】"))
+    assert "查無 Creatinine、K" not in limits
+    assert r.summary.count("查無 Creatinine、K 檢驗結果") == 1
