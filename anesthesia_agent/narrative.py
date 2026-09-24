@@ -58,10 +58,11 @@ def build_summary(
     cats = sorted({c for cond in s.conditions for c in cond.categories})
     if cats:
         lines.append("【相關病史】" + "、".join(CONDITION_LABELS_ZH.get(c, c) for c in cats))
-    lines.append(f"【ASA 建議】{asa.label}（待醫師確認）")
+    review = "，建議分級可能被低估，需人工判讀" if asa.needs_review and asa.suggested_class > 1 else ""
+    lines.append(f"【ASA 建議】{asa.label}（待醫師確認{review}）")
     for sc in scores:
         extra = f"，{sc.estimated_risk}" if sc.estimated_risk else ""
-        lines.append(f"【{sc.name}】{sc.score}/{sc.max_score} 分，風險 {sc.risk_category}{extra}")
+        lines.append(f"【{sc.name}】{sc.score_text}，風險 {sc.risk_category}{extra}")
 
     high = [a for a in alerts if a.severity == "high"]
     moderate = [a for a in alerts if a.severity == "moderate"]
@@ -73,6 +74,15 @@ def build_summary(
         lines.append("【氣道】" + "；".join(airway))
     if med_advice:
         lines.append("【用藥調整】" + "；".join(f"{m.medication}：{m.advice}" for m in med_advice))
+
+    limits = [a.message for a in alerts if a.category in ("資料缺漏", "資料時效")]
+    if s.unclassified_conditions:
+        limits.append("未能自動分類的診斷：" + "、".join(s.unclassified_conditions))
+    if asa.suggested_class == 1:
+        limits.append("ASA I 僅代表 FHIR 中未辨識出系統性疾病，不代表病人無疾病")
+    limits += [f"{sc.name}：{sc.note}" for sc in scores if sc.note]
+    if limits:
+        lines.append("【資料限制】" + "；".join(limits))
     return "\n".join(lines)
 
 

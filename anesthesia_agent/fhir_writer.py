@@ -19,9 +19,12 @@ def _basis(s: PatientSnapshot) -> list[dict[str, str]]:
     """評估所依據的來源資源（僅含有被分類命中的診斷）。"""
     refs: list[str] = []
     relevant = [c for c in s.conditions if c.categories]
-    for item in [*relevant, *s.medications, *s.allergies, *s.measurements.values()]:
-        if item.source and item.source not in refs:
-            refs.append(item.source)
+    sources = [c.source for c in relevant]
+    sources += [src for m in s.medications for src in (m.sources or [m.source])]
+    sources += [a.source for a in s.allergies] + [m.source for m in s.measurements.values()]
+    for src in sources:
+        if src and src not in refs:
+            refs.append(src)
     return [{"reference": r} for r in refs[:MAX_BASIS]]
 
 
@@ -59,6 +62,7 @@ def build_transaction(
             "text": asa.label,
         },
         "note": [{"text": "系統建議，待麻醉科醫師確認。依據：" + "；".join(asa.reasons)}],
+        "interpretation": [{"text": "需人工判讀" if asa.needs_review else "系統建議"}],
     }
 
     predictions = []
@@ -66,8 +70,7 @@ def build_transaction(
         p: dict[str, Any] = {
             "outcome": {"text": sc.estimated_risk or sc.name},
             "qualitativeRisk": {"text": sc.risk_category},
-            "rationale": f"{sc.name} {sc.score}/{sc.max_score}"
-            + (f"（{sc.unknown_items} 項資料不足）" if sc.unknown_items else ""),
+            "rationale": f"{sc.name} {sc.score_text}" + (f"；{sc.note}" if sc.note else ""),
         }
         if sc.probability is not None:
             p["probabilityDecimal"] = sc.probability

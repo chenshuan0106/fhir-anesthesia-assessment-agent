@@ -11,9 +11,11 @@ from .terminology import (
     ANESTHESIA_RELEVANT_ALLERGENS,
     BP_PANEL_CODES,
     CONDITION_CATEGORIES,
+    HISTORY_CATEGORIES,
     LOINC,
     MEDICATION_CATEGORIES,
     MEDICATION_CATEGORY_PRIORITY,
+    NON_CLINICAL_SEMANTIC_TAGS,
     OBSERVATION_CODES,
     SMOKING_CURRENT,
     SMOKING_FORMER,
@@ -24,6 +26,7 @@ from .terminology import (
 
 LOINC_TO_KEY = {code: key for key, codes in OBSERVATION_CODES.items() for code in codes}
 EXCLUDED_VERIFICATION = {"refuted", "entered-in-error"}
+INACTIVE_CLINICAL = {"inactive", "resolved", "remission"}
 
 
 # --------------------------------------------------------------------------
@@ -142,10 +145,17 @@ def parse_condition(res: dict) -> Optional[ConditionItem]:
         return None
     code = res.get("code")
     text = cc_text(code) or "未命名診斷"
+    clinical = status_code(res.get("clinicalStatus"))
+    active = clinical not in INACTIVE_CLINICAL
+    categories = match_categories(cc_codes(code), text, CONDITION_CATEGORIES)
+    if not active:
+        # 已痊癒的診斷（例如過去的懷孕、急性腎損傷）不算目前疾病，只保留病史類
+        categories &= HISTORY_CATEGORIES
     return ConditionItem(
         text=text,
-        categories=sorted(match_categories(cc_codes(code), text, CONDITION_CATEGORIES)),
-        clinical_status=status_code(res.get("clinicalStatus")),
+        categories=sorted(categories),
+        clinical_status=clinical,
+        active=active,
         onset=parse_fhir_date(res.get("onsetDateTime") or (res.get("onsetPeriod") or {}).get("start") or res.get("recordedDate")),
         source=ref(res),
     )
@@ -269,6 +279,33 @@ def _smoking_from(cc: Optional[dict]) -> str:
     return "unknown"
 
 
+def _norm_name(name: str) -> str:
+    return " ".join(name.casefold().split())
+
+
+def merge_medications(meds: list[MedicationItem]) -> list[MedicationItem]:
+    """同名藥物（不同 MedicationRequest / Statement）合併成一筆，保留所有來源。"""
+    merged: dict[str, MedicationItem] = {}
+    for m in meds:
+        key = _norm_name(m.name)
+        if key in merged:
+            if m.source and m.source not in merged[key].sources:
+                merged[key].sources.append(m.source)
+        else:
+            merged[key] = m.model_copy(update={"sources": [m.source] if m.source else []})
+    return list(merged.values())
+
+
+def unclassified(conditions: list[ConditionItem]) -> list[str]:
+    """active 但未分類、且看起來是臨床疾病（非社會/行政性 finding）的診斷。"""
+    out: list[str] = []
+    for c in conditions:
+        if c.active and not c.categories and not c.text.lower().endswith(NON_CLINICAL_SEMANTIC_TAGS):
+            if c.text not in out:
+                out.append(c.text)
+    return out
+
+
 def build_snapshot(
     patient: dict,
     conditions: list[dict],
@@ -278,14 +315,15 @@ def build_snapshot(
     ref_date: date,
 ) -> PatientSnapshot:
     medications_by_ref = {ref(r): r for r in med_resources if r.get("resourceType") == "Medication"}
-    meds = [
+    meds = merge_medications([
         m
         for r in med_resources
         if r.get("resourceType") in ("MedicationRequest", "MedicationStatement")
         and (m := parse_medication(r, medications_by_ref))
-    ]
+    ])
     measurements, smoking = extract_observations(observations, ref_date)
     birth = parse_fhir_date(patient.get("birthDate"))
+    parsed_conditions = [c for r in conditions if r.get("resourceType") == "Condition" and (c := parse_condition(r))]
     return PatientSnapshot(
         patient_id=patient.get("id", ""),
         name=format_name(patient),
@@ -293,7 +331,8 @@ def build_snapshot(
         birth_date=birth,
         age=calc_age(birth, ref_date),
         reference_date=ref_date,
-        conditions=[c for r in conditions if r.get("resourceType") == "Condition" and (c := parse_condition(r))],
+        conditions=parsed_conditions,
+        unclassified_conditions=unclassified(parsed_conditions),
         medications=meds,
         allergies=[a for r in allergies if r.get("resourceType") == "AllergyIntolerance" and (a := parse_allergy(r))],
         measurements=measurements,

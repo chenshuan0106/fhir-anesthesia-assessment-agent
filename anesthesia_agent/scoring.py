@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
-from typing import Optional
+from typing import Callable, Optional
 
 from .models import (
     Alert,
@@ -23,7 +23,7 @@ from .models import (
     ScoreResult,
     SurgeryInfo,
 )
-from .terminology import CONDITION_LABELS_ZH
+from .terminology import CONDITION_LABELS_ZH, MEDICATION_CATEGORY_PRIORITY
 
 RECENT_EVENT_WINDOW = timedelta(days=90)
 STALE_LAB_DAYS = 90
@@ -47,11 +47,88 @@ def _recent(snapshot: PatientSnapshot, category: str) -> bool:
 
 
 # --------------------------------------------------------------------------
+# 評分項目小工具：明確區分「FHIR 有紀錄」「FHIR 無紀錄」「資料缺漏」
+# --------------------------------------------------------------------------
+def _cond_item(s: PatientSnapshot, label: str, category: str) -> ScoreItem:
+    hits = [c.text for c in s.conditions if category in c.categories]
+    if hits:
+        return ScoreItem(label=label, met=True, source="fhir", evidence="、".join(hits))
+    return ScoreItem(label=label, met=False, source="no_record", evidence="FHIR 無相關紀錄，暫視為陰性")
+
+
+def _value_item(label: str, value: Optional[float], met: Callable[[float], bool], evidence: str) -> ScoreItem:
+    if value is None:
+        return ScoreItem(label=label, met=None, source="missing", evidence="FHIR 無資料")
+    return ScoreItem(label=label, met=met(value), source="fhir", evidence=evidence)
+
+
+def _answer_item(label: str, answer: Optional[bool], source: str = "questionnaire") -> ScoreItem:
+    if answer is None:
+        return ScoreItem(label=label, met=None, source="missing", evidence="未提供")
+    return ScoreItem(label=label, met=answer, source=source)
+
+
+def _gender_item(s: PatientSnapshot, label: str, gender: str) -> ScoreItem:
+    if s.gender not in ("male", "female"):
+        return ScoreItem(label=label, met=None, source="missing", evidence="FHIR 無性別資料")
+    return ScoreItem(label=label, met=s.gender == gender, source="fhir", evidence=s.gender)
+
+
+def _finalize(
+    name: str,
+    items: list[ScoreItem],
+    max_score: int,
+    category_of: Callable[[int], str],
+    reference: str,
+    risk_of: Optional[Callable[[int], float]] = None,
+    risk_label: str = "",
+) -> ScoreResult:
+    """計算分數範圍；有資料不足時以範圍呈現，不給單一機率。"""
+    score = sum(1 for i in items if i.met)
+    unknown = [i.label for i in items if i.met is None]
+    no_record = [i.label for i in items if i.source == "no_record"]
+    high = score + len(unknown)
+
+    lo_cat, hi_cat = category_of(score), category_of(high)
+    category = lo_cat if lo_cat == hi_cat else f"{lo_cat}～{hi_cat}"
+
+    estimated, probability = None, None
+    if risk_of:
+        lo_p, hi_p = risk_of(score), risk_of(high)
+        if lo_p == hi_p:
+            estimated, probability = f"{risk_label}約 {lo_p * 100:.1f}%", lo_p
+        else:
+            estimated = f"{risk_label}約 {lo_p * 100:.1f}%–{hi_p * 100:.1f}%"
+
+    notes = []
+    if unknown:
+        notes.append(f"{len(unknown)} 項資料不足（{'、'.join(unknown)}），分數以範圍表示")
+    if no_record:
+        notes.append(f"{len(no_record)} 項因 FHIR 無紀錄暫視為陰性（{'、'.join(no_record)}），請於訪視確認")
+
+    return ScoreResult(
+        name=name,
+        score=score,
+        max_possible_score=high,
+        max_score=max_score,
+        unknown_items=len(unknown),
+        no_record_items=len(no_record),
+        risk_category=category,
+        estimated_risk=estimated,
+        probability=probability,
+        items=items,
+        note="；".join(notes) or None,
+        reference=reference,
+    )
+
+
+# --------------------------------------------------------------------------
 # ASA
 # --------------------------------------------------------------------------
 def suggest_asa(s: PatientSnapshot, surgery: SurgeryInfo) -> AsaResult:
     level = 1
     reasons: list[str] = []
+    needs_review = False
 
     def bump(to: int, why: str) -> None:
         nonlocal level
@@ -82,6 +159,8 @@ def suggest_asa(s: PatientSnapshot, surgery: SurgeryInfo) -> AsaResult:
         bump(3, f"病態肥胖（BMI {_fmt(bmi)}）")
     if s.has("diabetes") and hba1c is not None and hba1c >= 8.0:
         bump(3, f"糖尿病控制不佳（HbA1c {_fmt(hba1c, '%')}）")
+    if s.has("diabetes") and s.has("chronic_kidney_disease"):
+        bump(3, "糖尿病合併腎臟疾病（標的器官損傷）")
     if creat is not None and creat > 2.0:
         bump(3, f"腎功能明顯異常（Creatinine {_fmt(creat, 'mg/dL')}）")
 
@@ -95,8 +174,14 @@ def suggest_asa(s: PatientSnapshot, surgery: SurgeryInfo) -> AsaResult:
     if s.smoking_status == "current":
         bump(2, "目前吸菸")
 
-    if not reasons:
-        reasons.append("ASA I：FHIR 紀錄中未發現系統性疾病（請確認資料完整性）")
+    if s.unclassified_conditions:
+        needs_review = True
+        names = "、".join(s.unclassified_conditions[:5])
+        more = f" 等 {len(s.unclassified_conditions)} 筆" if len(s.unclassified_conditions) > 5 else ""
+        reasons.append(f"待確認：{names}{more} 未能自動分類，ASA 可能被低估，請醫師判讀")
+    if level == 1:
+        needs_review = True
+        reasons.insert(0, "ASA I：FHIR 中未辨識出系統性疾病；無紀錄不等於無疾病，請於麻醉前訪視確認")
 
     roman = "I II III IV V VI".split()[level - 1]
     return AsaResult(
@@ -104,6 +189,7 @@ def suggest_asa(s: PatientSnapshot, surgery: SurgeryInfo) -> AsaResult:
         emergency=surgery.emergency,
         label=f"ASA {roman}{' E' if surgery.emergency else ''}",
         reasons=reasons,
+        needs_review=needs_review,
     )
 
 
@@ -114,34 +200,35 @@ RCRI_RISK = {0: 0.039, 1: 0.060, 2: 0.101, 3: 0.150}
 
 
 def rcri(s: PatientSnapshot, surgery: SurgeryInfo) -> ScoreResult:
-    creat = s.value("creatinine")
     insulin = s.meds_in("insulin")
     items = [
-        ScoreItem(label="高風險手術（腹腔/胸腔/鼠蹊上血管）", met=surgery.high_risk_surgery, evidence=surgery.procedure),
-        ScoreItem(label="缺血性心臟病", met=s.has("ischemic_heart_disease")),
-        ScoreItem(label="心衰竭病史", met=s.has("heart_failure")),
-        ScoreItem(label="腦血管疾病病史", met=s.has("cerebrovascular_disease")),
-        ScoreItem(label="使用胰島素治療", met=bool(insulin), evidence=", ".join(m.name for m in insulin) or None),
         ScoreItem(
-            label="術前 Creatinine > 2.0 mg/dL",
-            met=None if creat is None else creat > 2.0,
-            evidence=_fmt(creat, "mg/dL"),
+            label="高風險手術（腹腔/胸腔/鼠蹊上血管）",
+            met=surgery.high_risk_surgery,
+            source="request",
+            evidence=surgery.procedure,
+        ),
+        _cond_item(s, "缺血性心臟病", "ischemic_heart_disease"),
+        _cond_item(s, "心衰竭病史", "heart_failure"),
+        _cond_item(s, "腦血管疾病病史", "cerebrovascular_disease"),
+        ScoreItem(label="使用胰島素治療", met=True, source="fhir", evidence="、".join(m.name for m in insulin))
+        if insulin
+        else ScoreItem(label="使用胰島素治療", met=False, source="no_record", evidence="FHIR 無胰島素用藥紀錄，暫視為陰性"),
+        _value_item(
+            "術前 Creatinine > 2.0 mg/dL",
+            s.value("creatinine"),
+            lambda v: v > 2.0,
+            _fmt(s.value("creatinine"), "mg/dL"),
         ),
     ]
-    score = sum(1 for i in items if i.met)
-    unknown = sum(1 for i in items if i.met is None)
-    p = RCRI_RISK[min(score, 3)]
-    category = "低" if score == 0 else "中" if score <= 2 else "高"
-    return ScoreResult(
-        name="RCRI",
-        score=score,
-        max_score=6,
-        unknown_items=unknown,
-        risk_category=category,
-        estimated_risk=f"術後 30 天心肌梗塞、心跳停止或死亡約 {p * 100:.1f}%",
-        probability=p,
-        items=items,
-        reference="Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017",
+    return _finalize(
+        "RCRI",
+        items,
+        6,
+        lambda n: "低" if n == 0 else "中" if n <= 2 else "高",
+        "Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017",
+        risk_of=lambda n: RCRI_RISK[min(n, 3)],
+        risk_label="術後 30 天心肌梗塞、心跳停止或死亡",
     )
 
 
@@ -152,38 +239,31 @@ def stop_bang(s: PatientSnapshot, q: Questionnaire) -> ScoreResult:
     bmi = s.bmi
     neck = q.neck_circumference_cm
     items = [
-        ScoreItem(label="S 大聲打鼾", met=q.snoring),
-        ScoreItem(label="T 白天疲倦", met=q.tired),
-        ScoreItem(label="O 被觀察到呼吸中止", met=q.observed_apnea),
-        ScoreItem(label="P 高血壓", met=s.has("hypertension")),
-        ScoreItem(label="B BMI > 35", met=None if bmi is None else bmi > 35, evidence=_fmt(bmi)),
-        ScoreItem(label="A 年齡 > 50", met=None if s.age is None else s.age > 50, evidence=str(s.age) if s.age is not None else None),
-        ScoreItem(label="N 頸圍 > 40 cm", met=None if neck is None else neck > 40, evidence=_fmt(neck, "cm") if neck else None),
-        ScoreItem(label="G 男性", met=None if s.gender not in ("male", "female") else s.gender == "male"),
+        _answer_item("S 大聲打鼾", q.snoring),
+        _answer_item("T 白天疲倦", q.tired),
+        _answer_item("O 被觀察到呼吸中止", q.observed_apnea),
+        _cond_item(s, "P 高血壓", "hypertension"),
+        _value_item("B BMI > 35", bmi, lambda v: v > 35, _fmt(bmi)),
+        _value_item("A 年齡 > 50", s.age, lambda v: v > 50, f"{s.age} 歲"),
+        ScoreItem(label="N 頸圍 > 40 cm", met=None, source="missing", evidence="未提供")
+        if neck is None
+        else ScoreItem(label="N 頸圍 > 40 cm", met=neck > 40, source="questionnaire", evidence=_fmt(neck, "cm")),
+        _gender_item(s, "G 男性", "male"),
     ]
-    score = sum(1 for i in items if i.met)
-    unknown = sum(1 for i in items if i.met is None)
-
-    def cat(n: int) -> str:
-        return "低" if n <= 2 else "中" if n <= 4 else "高"
-
-    # STOP ≥ 2 且（男性 / BMI>35 / 頸圍>40）亦屬高風險
-    stop_yes = sum(1 for i in items[:4] if i.met)
-    high_combo = stop_yes >= 2 and any(i.met for i in (items[4], items[6], items[7]))
-    category = "高" if high_combo else cat(score)
-    if unknown and not high_combo and cat(score) != cat(score + unknown):
-        category = f"{cat(score)}～{cat(score + unknown)}（{unknown} 項待問卷補齊）"
-    if s.has("obstructive_sleep_apnea"):
-        category += "；已有 OSA 診斷"
-    return ScoreResult(
-        name="STOP-BANG",
-        score=score,
-        max_score=8,
-        unknown_items=unknown,
-        risk_category=category,
-        items=items,
-        reference="Chung F, Anesthesiology 2008; Chest 2016",
+    result = _finalize(
+        "STOP-BANG",
+        items,
+        8,
+        lambda n: "低" if n <= 2 else "中" if n <= 4 else "高",
+        "Chung F, Anesthesiology 2008; Chest 2016",
     )
+    # STOP ≥ 2 且（男性 / BMI>35 / 頸圍>40）亦屬高風險，不受未知項目影響
+    stop_yes = sum(1 for i in items[:4] if i.met)
+    if stop_yes >= 2 and any(i.met for i in (items[4], items[6], items[7])):
+        result.risk_category = "高"
+    if s.has("obstructive_sleep_apnea"):
+        result.risk_category += "；已有 OSA 診斷"
+    return result
 
 
 # --------------------------------------------------------------------------
@@ -193,30 +273,35 @@ APFEL_RISK = {0: 0.10, 1: 0.21, 2: 0.39, 3: 0.61, 4: 0.79}
 
 
 def apfel(s: PatientSnapshot, q: Questionnaire, surgery: SurgeryInfo) -> ScoreResult:
-    ponv = None
-    if q.history_ponv or q.motion_sickness or s.has("ponv_history") or s.has("motion_sickness"):
-        ponv = True
+    fhir_ponv = [c.text for c in s.conditions if {"ponv_history", "motion_sickness"} & set(c.categories)]
+    if fhir_ponv:
+        ponv = ScoreItem(label="PONV 或暈動症病史", met=True, source="fhir", evidence="、".join(fhir_ponv))
+    elif q.history_ponv or q.motion_sickness:
+        ponv = ScoreItem(label="PONV 或暈動症病史", met=True, source="questionnaire")
     elif q.history_ponv is False and q.motion_sickness is False:
-        ponv = False
+        ponv = ScoreItem(label="PONV 或暈動症病史", met=False, source="questionnaire")
+    else:
+        ponv = ScoreItem(label="PONV 或暈動症病史", met=None, source="missing", evidence="問卷未填")
+
+    if s.smoking_status == "unknown":
+        nonsmoker = ScoreItem(label="不吸菸", met=None, source="missing", evidence="FHIR 無吸菸狀態")
+    else:
+        nonsmoker = ScoreItem(label="不吸菸", met=s.smoking_status != "current", source="fhir", evidence=s.smoking_status)
+
     items = [
-        ScoreItem(label="女性", met=None if s.gender not in ("male", "female") else s.gender == "female"),
-        ScoreItem(label="不吸菸", met=None if s.smoking_status == "unknown" else s.smoking_status != "current"),
-        ScoreItem(label="PONV 或暈動症病史", met=ponv),
-        ScoreItem(label="術後使用鴉片類藥物", met=surgery.postoperative_opioids),
+        _gender_item(s, "女性", "female"),
+        nonsmoker,
+        ponv,
+        _answer_item("術後使用鴉片類藥物", surgery.postoperative_opioids, source="request"),
     ]
-    score = sum(1 for i in items if i.met)
-    unknown = sum(1 for i in items if i.met is None)
-    p = APFEL_RISK[score]
-    return ScoreResult(
-        name="Apfel PONV",
-        score=score,
-        max_score=4,
-        unknown_items=unknown,
-        risk_category="低" if score <= 1 else "中" if score == 2 else "高",
-        estimated_risk=f"術後噁心嘔吐機率約 {p * 100:.0f}%" + (f"（{unknown} 項資料不足，可能低估）" if unknown else ""),
-        probability=p,
-        items=items,
-        reference="Apfel CC, Anesthesiology 1999",
+    return _finalize(
+        "Apfel PONV",
+        items,
+        4,
+        lambda n: "低" if n <= 1 else "中" if n == 2 else "高",
+        "Apfel CC, Anesthesiology 1999",
+        risk_of=lambda n: APFEL_RISK[n],
+        risk_label="術後噁心嘔吐機率",
     )
 
 
@@ -224,20 +309,26 @@ def apfel(s: PatientSnapshot, q: Questionnaire, surgery: SurgeryInfo) -> ScoreRe
 # 氣道
 # --------------------------------------------------------------------------
 def airway_flags(s: PatientSnapshot, q: Questionnaire, sb: ScoreResult) -> list[str]:
-    flags = []
+    risks = []
     if s.has("difficult_airway"):
-        flags.append("曾有困難插管/困難氣道紀錄，建議備妥困難氣道設備（影像喉頭鏡、聲門上呼吸道等）")
+        risks.append("曾有困難插管/困難氣道紀錄，建議備妥困難氣道設備（影像喉頭鏡、聲門上呼吸道等）")
     if q.mallampati and q.mallampati >= 3:
-        flags.append(f"Mallampati {q.mallampati} 級，插管困難風險增加")
+        risks.append(f"Mallampati {q.mallampati} 級，插管困難風險增加")
     if (bmi := s.bmi) is not None and bmi >= 35:
-        flags.append(f"BMI {_fmt(bmi)}，面罩通氣/插管困難與去飽和風險增加")
+        risks.append(f"BMI {_fmt(bmi)}，面罩通氣/插管困難與去飽和風險增加")
     if s.has("obstructive_sleep_apnea") or sb.risk_category.startswith("高"):
-        flags.append("OSA 或 STOP-BANG 高風險：注意面罩通氣困難、減少鴉片類藥物並加強術後呼吸監測")
+        risks.append("OSA 或 STOP-BANG 高風險：注意面罩通氣困難、減少鴉片類藥物並加強術後呼吸監測")
     if s.has("pregnancy"):
-        flags.append("懷孕：氣道水腫與吸入性肺炎風險增加")
+        risks.append("懷孕：氣道水腫與吸入性肺炎風險增加")
+
+    info = []
     if q.mallampati is None:
-        flags.append("尚未記錄 Mallampati 分級，請於麻醉前訪視評估")
-    return flags
+        info.append("尚未記錄 Mallampati 分級，請於麻醉前訪視評估")
+    elif q.mallampati <= 2:
+        info.append(f"Mallampati {q.mallampati} 級（問卷），未達困難插管警示門檻")
+    if not risks:
+        info.append("未發現困難氣道危險因子（仍須麻醉前實際評估張口度、頸部活動度等）")
+    return risks + info
 
 
 # --------------------------------------------------------------------------
@@ -350,12 +441,16 @@ MEDICATION_ADVICE = {
 
 
 def medication_advice(s: PatientSnapshot) -> list[MedicationAdvice]:
-    out = []
+    """同一類藥物只給一次建議，列出該類所有藥名。"""
+    by_cat: dict[str, list[str]] = {}
     for m in s.medications:
-        if m.categories:
-            cat = m.categories[0]
-            out.append(MedicationAdvice(medication=m.name, category=cat, advice=MEDICATION_ADVICE[cat]))
-    return out
+        if m.categories and m.name not in by_cat.setdefault(m.categories[0], []):
+            by_cat[m.categories[0]].append(m.name)
+    return [
+        MedicationAdvice(medication="、".join(by_cat[cat]), category=cat, advice=MEDICATION_ADVICE[cat])
+        for cat in MEDICATION_CATEGORY_PRIORITY
+        if cat in by_cat
+    ]
 
 
 def fasting_instructions(s: PatientSnapshot) -> list[str]:

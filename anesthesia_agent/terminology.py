@@ -23,6 +23,8 @@ class CodeSet:
     snomed: frozenset[str] = field(default_factory=frozenset)
     atc_prefixes: tuple[str, ...] = ()
     keywords: tuple[str, ...] = ()
+    # 文字含有這些字時不以關鍵字判定命中（例如 prediabetes 不算 diabetes）
+    exclude_keywords: tuple[str, ...] = ()
 
 
 # --------------------------------------------------------------------------
@@ -32,12 +34,21 @@ CONDITION_CATEGORIES: dict[str, CodeSet] = {
     "hypertension": CodeSet(
         icd10_prefixes=("I10", "I11", "I12", "I13", "I15", "I16"),
         snomed=frozenset({"38341003", "59621000"}),
-        keywords=("hypertension", "高血壓"),
+        keywords=("hypertension", "hypertensive", "高血壓"),
+        exclude_keywords=("pulmonary", "ocular", "intracranial", "portal", "肺高壓", "肺動脈"),
     ),
     "diabetes": CodeSet(
         icd10_prefixes=("E08", "E09", "E10", "E11", "E13"),
-        snomed=frozenset({"73211009", "44054006", "46635009"}),
-        keywords=("diabetes", "糖尿病"),
+        snomed=frozenset({
+            "73211009", "44054006", "46635009",
+            "127013003",        # diabetic renal disease
+            "90781000119102",   # microalbuminuria due to type 2 DM
+            "157141000119108",  # proteinuria due to type 2 DM
+            "368581000119106",  # neuropathy due to type 2 DM
+            "422034002",        # retinopathy due to type 2 DM
+        }),
+        keywords=("diabetes", "diabetic", "糖尿病"),
+        exclude_keywords=("prediabet", "pre-diabet", "糖尿病前期"),
     ),
     "ischemic_heart_disease": CodeSet(
         icd10_prefixes=("I20", "I21", "I22", "I23", "I24", "I25"),
@@ -60,9 +71,18 @@ CONDITION_CATEGORIES: dict[str, CodeSet] = {
         keywords=("stroke", "transient ischemic", "cerebral infarction", "中風", "腦梗塞", "短暫性腦缺血"),
     ),
     "chronic_kidney_disease": CodeSet(
-        icd10_prefixes=("N18", "N19"),
-        snomed=frozenset({"709044004", "46177005", "433146000"}),
-        keywords=("chronic kidney", "renal failure", "慢性腎"),
+        # 慢性腎病、腎絲球疾病與糖尿病/高血壓腎病變
+        icd10_prefixes=("N00", "N01", "N02", "N03", "N04", "N05", "N06", "N07", "N08",
+                        "N18", "N19", "E102", "E112", "E132", "I12", "I13"),
+        snomed=frozenset({
+            "709044004", "46177005", "90708001",
+            "431855005", "431856006", "433144002", "431857002", "433146000",  # CKD stage 1-5
+            "127013003",  # diabetic renal disease
+            "77182004",   # membranous glomerulonephritis
+            "90781000119102", "157141000119108",
+        }),
+        keywords=("chronic kidney", "kidney disease", "renal disease", "renal failure", "nephropathy",
+                  "glomerulonephritis", "nephrotic", "nephritis", "慢性腎", "腎病", "腎絲球", "腎炎", "腎衰竭"),
     ),
     "dialysis": CodeSet(
         icd10_prefixes=("N186", "Z992", "Z49"),
@@ -144,7 +164,7 @@ CONDITION_LABELS_ZH: dict[str, str] = {
     "myocardial_infarction": "心肌梗塞病史",
     "heart_failure": "心衰竭",
     "cerebrovascular_disease": "腦血管疾病（中風/TIA）",
-    "chronic_kidney_disease": "慢性腎臟病",
+    "chronic_kidney_disease": "腎臟疾病（慢性腎病/腎病變）",
     "dialysis": "末期腎病/透析",
     "obstructive_sleep_apnea": "阻塞型睡眠呼吸中止",
     "copd": "慢性阻塞性肺病",
@@ -222,6 +242,22 @@ MEDICATION_CATEGORIES: dict[str, CodeSet] = {
         keywords=("prednisolone", "prednisone", "methylprednisolone", "hydrocortisone", "dexamethasone"),
     ),
 }
+
+# 即使已 resolved / inactive 仍具臨床意義的「病史」類別；其餘類別只計入 active 的診斷
+HISTORY_CATEGORIES = frozenset({
+    "ischemic_heart_disease",
+    "myocardial_infarction",
+    "heart_failure",
+    "cerebrovascular_disease",
+    "malignant_hyperthermia",
+    "difficult_airway",
+    "ponv_history",
+    "motion_sickness",
+    "pacemaker",
+})
+
+# SNOMED 語意標籤：這些多為社會/行政性紀錄，未分類時不需提醒人工確認
+NON_CLINICAL_SEMANTIC_TAGS = ("(situation)", "(finding)", "(person)", "(social concept)", "(regime/therapy)", "(procedure)")
 
 # 較具體的類別優先（例如 SGLT2 / GLP-1 應先於一般口服降血糖藥）
 MEDICATION_CATEGORY_PRIORITY = [
@@ -303,6 +339,10 @@ ANESTHESIA_RELEVANT_ALLERGENS = (
 )
 
 
+# 所有分類共通：家族史不是病人本身的疾病
+GLOBAL_EXCLUDE_KEYWORDS = ("family history", "家族史")
+
+
 def _norm_icd(code: str) -> str:
     return code.replace(".", "").upper().strip()
 
@@ -334,7 +374,9 @@ def match_categories(
             if matched:
                 break
         if not matched and cs.keywords:
-            matched = any(k in haystack for k in cs.keywords)
+            matched = any(k in haystack for k in cs.keywords) and not any(
+                x in haystack for x in (*cs.exclude_keywords, *GLOBAL_EXCLUDE_KEYWORDS)
+            )
         if matched:
             hits.add(name)
     return hits
