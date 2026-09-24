@@ -62,6 +62,7 @@ class ConditionItem(BaseModel):
     text: str
     categories: list[str] = []
     clinical_status: Optional[str] = None
+    active: bool = Field(True, description="False 代表已 resolved / inactive / remission，只保留病史類分類")
     onset: Optional[date] = None
     source: Optional[str] = None
 
@@ -71,6 +72,7 @@ class MedicationItem(BaseModel):
     categories: list[str] = []
     status: Optional[str] = None
     source: Optional[str] = None
+    sources: list[str] = Field([], description="同一藥名的所有來源紀錄（已合併重複）")
 
 
 class AllergyItem(BaseModel):
@@ -89,6 +91,9 @@ class PatientSnapshot(BaseModel):
     age: Optional[int] = None
     reference_date: date
     conditions: list[ConditionItem] = []
+    unclassified_conditions: list[str] = Field(
+        [], description="仍為 active、但無法自動分類的診斷，可能影響 ASA，需人工確認"
+    )
     medications: list[MedicationItem] = []
     allergies: list[AllergyItem] = []
     measurements: dict[str, Measurement] = {}
@@ -117,22 +122,39 @@ class PatientSnapshot(BaseModel):
 # --------------------------------------------------------------------------
 # 評估結果
 # --------------------------------------------------------------------------
+ItemSource = Literal["fhir", "no_record", "questionnaire", "request", "missing"]
+
+
 class ScoreItem(BaseModel):
     label: str
     met: Optional[bool] = Field(None, description="True/False；None 代表資料不足")
+    source: ItemSource = Field(
+        "missing",
+        description="fhir=FHIR 有紀錄；no_record=FHIR 無紀錄而視為陰性（未經確認）；"
+        "questionnaire=問卷；request=請求參數；missing=資料不足",
+    )
     evidence: Optional[str] = None
 
 
 class ScoreResult(BaseModel):
     name: str
-    score: int
+    score: int = Field(..., description="已確認陽性的項目數（最低可能分數）")
+    max_possible_score: int = Field(..., description="若所有資料不足項目皆為陽性時的分數")
     max_score: int
     unknown_items: int = 0
+    no_record_items: int = Field(0, description="因 FHIR 無紀錄而視為陰性的項目數")
     risk_category: str
     estimated_risk: Optional[str] = None
-    probability: Optional[float] = Field(None, description="0-1 估計機率（若有）")
+    probability: Optional[float] = Field(None, description="0-1 估計機率；有資料不足項目時為 None，避免假精確")
     items: list[ScoreItem] = []
+    note: Optional[str] = None
     reference: Optional[str] = None
+
+    @property
+    def score_text(self) -> str:
+        if self.unknown_items:
+            return f"{self.score}–{self.max_possible_score}/{self.max_score} 分"
+        return f"{self.score}/{self.max_score} 分"
 
 
 class AsaResult(BaseModel):
@@ -140,6 +162,7 @@ class AsaResult(BaseModel):
     emergency: bool = False
     label: str
     reasons: list[str] = []
+    needs_review: bool = Field(False, description="有未能分類的診斷或關鍵資料不足，建議分級可能被低估")
     confirmed: bool = Field(False, description="永遠為 False，須由麻醉科醫師確認")
 
 

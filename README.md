@@ -90,6 +90,18 @@ docker run --env-file .env -p 8000:8000 fhir-anesthesia-agent
 
 回應包含 `asa`、`scores`（RCRI / STOP-BANG / Apfel，每項列出命中與資料不足的項目）、`airway`、`alerts`、`medication_advice`、`fasting_instructions`、`summary`（中文摘要）與 `disclaimer`。
 
+### 如何解讀資料不足
+
+| 欄位 | 意義 |
+|---|---|
+| `scores[].items[].source` | `fhir`＝FHIR 有紀錄；`no_record`＝FHIR 無紀錄，**暫視為陰性，需訪視確認**；`questionnaire`＝問卷；`request`＝請求參數；`missing`＝資料不足 |
+| `scores[].score` / `max_possible_score` | 已確認陽性的分數／資料不足項目全為陽性時的分數。有資料不足時，摘要顯示為「1–2/6 分」，`risk_category` 顯示為「低～中」，`probability` 為 `null`，避免給出假精確的機率 |
+| `scores[].note` | 列出資料不足與「無紀錄視為陰性」的項目 |
+| `asa.needs_review` | 有無法自動分類的 active 診斷（列在 `patient.unclassified_conditions`），或結果為 ASA I（無紀錄不等於無疾病）時為 `true` |
+| `summary` 的【資料限制】 | 缺漏或過舊的檢驗、未分類的診斷、各分數的資料不足說明 |
+
+其他規則：已 resolved／inactive 的診斷只保留病史類分類（心肌梗塞、中風、心衰竭、惡性高熱、困難氣道等），例如已結束的懷孕不會計入 ASA。同名藥物會合併為一筆，並保留所有來源（`medications[].sources`）；同一類藥物只給一次建議。
+
 ### 寫回 FHIR
 
 `write_back: true` 時以一個 transaction Bundle 建立：

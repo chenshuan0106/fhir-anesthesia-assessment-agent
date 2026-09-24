@@ -41,7 +41,7 @@ def require_api_key(
 
 
 def _fhir_http_error(e: FhirError) -> HTTPException:
-    status = 404 if e.status_code == 404 else 502
+    status = e.status_code if e.status_code in (404, 504) else 502
     return HTTPException(status_code=status, detail=str(e))
 
 

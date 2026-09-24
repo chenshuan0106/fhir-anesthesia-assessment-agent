@@ -76,7 +76,11 @@ async def test_full_assessment(settings, transport, fake_fhir):
     assert scores["STOP-BANG"].unknown_items == 3
     assert scores["STOP-BANG"].risk_category.startswith("高")
     assert scores["Apfel PONV"].score == 2  # 不吸菸 + 術後鴉片類
-    assert scores["Apfel PONV"].probability == 0.39
+    # PONV 病史未知 → 以範圍表示、不給單一機率
+    assert scores["Apfel PONV"].max_possible_score == 3
+    assert scores["Apfel PONV"].probability is None
+    assert scores["Apfel PONV"].risk_category == "中～高"
+    assert "39.0%–61.0%" in scores["Apfel PONV"].estimated_risk
 
     high = [a.category for a in result.alerts if a.severity == "high"]
     assert {"過敏", "抗凝/抗血小板", "血壓"} <= set(high)
@@ -108,7 +112,7 @@ async def test_write_back_transaction(settings, transport, fake_fhir):
     assert risk["basis"][0]["reference"] == bundle["entry"][0]["fullUrl"]
     basis = {b["reference"] for b in risk["basis"]}
     assert "Condition/c3" in basis and "Condition/c5" not in basis
-    assert [p["probabilityDecimal"] for p in risk["prediction"] if "probabilityDecimal" in p] == [0.15, 0.39]
+    assert [p["probabilityDecimal"] for p in risk["prediction"] if "probabilityDecimal" in p] == [0.15]
 
 
 @pytest.mark.anyio

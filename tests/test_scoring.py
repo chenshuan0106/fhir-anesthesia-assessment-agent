@@ -45,13 +45,19 @@ def test_asa_levels_and_emergency():
 
 def test_rcri_zero_and_unknown_creatinine():
     r = rcri(snap(), SurgeryInfo())
-    assert r.score == 0 and r.unknown_items == 1 and r.probability == 0.039
+    assert r.score == 0 and r.unknown_items == 1 and r.max_possible_score == 1
+    assert r.probability is None and "3.9%–6.0%" in r.estimated_risk
+    assert r.risk_category == "低～中"
+    # 病史項目：FHIR 無紀錄 → 視為陰性但標示 no_record
+    assert r.no_record_items == 4
+    assert {i.source for i in r.items[1:4]} == {"no_record"}
+    assert "Creatinine" in r.note and "請於訪視確認" in r.note
 
 
 def test_stop_bang_range_when_incomplete():
     r = stop_bang(snap(age=40, measurements={"bmi": m(24)}), Questionnaire())
     assert r.score == 0 and r.unknown_items == 4
-    assert "待問卷補齊" in r.risk_category
+    assert r.risk_category == "低～中" and r.max_possible_score == 4
     full = stop_bang(
         snap(age=40, measurements={"bmi": m(24)}),
         Questionnaire(snoring=False, tired=False, observed_apnea=False, neck_circumference_cm=34),
