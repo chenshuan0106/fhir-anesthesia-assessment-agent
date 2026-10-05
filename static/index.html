@@ -247,7 +247,7 @@ td.result { white-space: nowrap; }
     <span class="mode" id="mode">示範資料</span>
     <form class="runbar" id="runForm" novalidate>
       <label for="pid">病人 ID</label>
-      <input class="input mono" id="pid" name="pid" value="4202" autocomplete="off" required>
+      <input class="input mono" id="pid" name="pid" value="anesthesia-demo-1" autocomplete="off" required>
       <button class="btn primary" id="runBtn" type="submit">執行評估</button>
       <button class="btn" id="demoBtn" type="button">載入示範</button>
     </form>
@@ -657,7 +657,7 @@ td.result { white-space: nowrap; }
   const demo = JSON.parse($("demoData").textContent);
   function loadDemo() {
     render(demo); setMode(false);
-    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果。");
+    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果；測試病人可用 python -m anesthesia_agent.seed 建立。");
   }
   $("demoBtn").addEventListener("click", loadDemo);
   loadDemo();
