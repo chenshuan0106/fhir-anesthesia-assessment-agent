@@ -1,0 +1,662 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>麻醉前評估工作區</title>
+<style>
+/* Layout: MediPrisma-style clinical workspace — fixed patient context bar, then a split of
+   clinical summary (left) and active task panel with line tabs (right); one panel + switcher < 768px.
+   Tokens follow MediPrisma DESIGN.md / app/globals.css (Apache-2.0). */
+:root {
+  --radius: 8px;
+  --bg: oklch(0.955 0.014 250);
+  --panel: oklch(0.976 0.010 250);
+  --card: oklch(0.992 0.004 250);
+  --fg: oklch(0.19 0.014 260);
+  --muted: oklch(0.94 0.014 250);
+  --muted-fg: oklch(0.45 0.018 260);
+  --border: oklch(0.845 0.024 250);
+  --input: oklch(0.90 0.018 250);
+  --primary: oklch(0.55 0.18 250);
+  --primary-fg: oklch(0.99 0 0);
+  --accent: oklch(0.925 0.032 250);
+  --accent-fg: oklch(0.42 0.14 250);
+  --risk-high: oklch(0.52 0.19 25);
+  --risk-high-bg: oklch(0.955 0.03 25);
+  --risk-mid: oklch(0.52 0.12 65);
+  --risk-mid-bg: oklch(0.96 0.04 85);
+  --risk-low: oklch(0.50 0.11 155);
+  --risk-low-bg: oklch(0.955 0.035 155);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", "Segoe UI", sans-serif;
+  --font-mono: "SFMono-Regular", ui-monospace, "Cascadia Code", "Roboto Mono", monospace;
+  --hatch: repeating-linear-gradient(135deg, transparent 0, transparent 4px,
+    color-mix(in oklab, var(--muted-fg) 32%, transparent) 4px,
+    color-mix(in oklab, var(--muted-fg) 32%, transparent) 6px);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: oklch(0.235 0.012 245); --panel: oklch(0.255 0.012 245); --card: oklch(0.285 0.012 245);
+    --fg: oklch(0.80 0.008 245); --muted: oklch(0.305 0.012 245); --muted-fg: oklch(0.65 0.012 245);
+    --border: oklch(0.33 0.013 245); --input: oklch(0.345 0.014 245);
+    --primary: oklch(0.66 0.105 240); --primary-fg: oklch(0.20 0.012 245);
+    --accent: oklch(0.325 0.024 240); --accent-fg: oklch(0.81 0.008 245);
+    --risk-high: oklch(0.72 0.10 22); --risk-high-bg: oklch(0.30 0.04 22);
+    --risk-mid: oklch(0.78 0.10 80); --risk-mid-bg: oklch(0.31 0.035 80);
+    --risk-low: oklch(0.74 0.09 155); --risk-low-bg: oklch(0.30 0.03 155);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: oklch(0.235 0.012 245); --panel: oklch(0.255 0.012 245); --card: oklch(0.285 0.012 245);
+  --fg: oklch(0.80 0.008 245); --muted: oklch(0.305 0.012 245); --muted-fg: oklch(0.65 0.012 245);
+  --border: oklch(0.33 0.013 245); --input: oklch(0.345 0.014 245);
+  --primary: oklch(0.66 0.105 240); --primary-fg: oklch(0.20 0.012 245);
+  --accent: oklch(0.325 0.024 240); --accent-fg: oklch(0.81 0.008 245);
+  --risk-high: oklch(0.72 0.10 22); --risk-high-bg: oklch(0.30 0.04 22);
+  --risk-mid: oklch(0.78 0.10 80); --risk-mid-bg: oklch(0.31 0.035 80);
+  --risk-low: oklch(0.74 0.09 155); --risk-low-bg: oklch(0.30 0.03 155);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 14px/1.55 var(--font-sans); -webkit-font-smoothing: antialiased;
+}
+button, input, select { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.num { font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--font-mono); font-size: 12px; }
+.muted { color: var(--muted-fg); }
+
+/* ---------- shell ---------- */
+.shell { display: flex; flex-direction: column; min-height: 100%; }
+.topbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5;
+}
+.brand { display: flex; align-items: baseline; gap: 8px; font-weight: 650; white-space: nowrap; }
+.brand small { font-weight: 400; color: var(--muted-fg); font-size: 12px; }
+.runbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.runbar label { font-size: 12px; color: var(--muted-fg); }
+.mode { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted-fg); white-space: nowrap; }
+.mode.live { color: var(--risk-low); border-color: currentColor; }
+
+.context {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px;
+  padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--card);
+}
+.context .who { font-size: 16px; font-weight: 650; }
+.context dl { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 0; }
+.context dt { display: inline; color: var(--muted-fg); font-size: 12px; margin-right: 6px; }
+.context dd { display: inline; margin: 0; }
+
+.tabs.switcher { display: none; padding: 8px 16px 0; gap: 0; }
+.workspace { flex: 1; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); min-height: 0; }
+.panel { min-width: 0; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+.panel + .panel { border-left: 1px solid var(--border); background: var(--panel); }
+
+@media (max-width: 767px) {
+  .tabs.switcher { display: flex; }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .panel + .panel { border-left: 0; }
+  .workspace[data-show="summary"] #taskPanel,
+  .workspace[data-show="task"] #summaryPanel { display: none; }
+  .runbar { margin-left: 0; width: 100%; }
+  .runbar input#pid { flex: 1; min-width: 0; }
+}
+
+/* ---------- controls ---------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 0 12px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--card); cursor: pointer; white-space: nowrap;
+}
+.btn:hover { background: var(--muted); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--primary-fg); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.05); }
+.btn:disabled { opacity: .6; cursor: progress; }
+.input {
+  min-height: 32px; padding: 0 10px; border-radius: 6px; border: 1px solid var(--border);
+  background: var(--card); min-width: 0;
+}
+.input:focus { border-color: var(--primary); }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field > span { font-size: 12px; color: var(--muted-fg); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+.check { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.check input { width: 16px; height: 16px; accent-color: var(--primary); }
+.tri { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+.tri label { padding: 4px 10px; cursor: pointer; font-size: 13px; }
+.tri input { position: absolute; opacity: 0; pointer-events: none; }
+.tri input:checked + span { color: var(--accent-fg); font-weight: 600; }
+.tri label:has(input:checked) { background: var(--accent); }
+.tri label + label { border-left: 1px solid var(--border); }
+.tri label:has(input:focus-visible) { outline: 2px solid var(--primary); outline-offset: -2px; }
+.qrow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.qrow:last-child { border-bottom: 0; }
+
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
+.tab {
+  background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 10px; margin-bottom: -1px;
+  color: var(--muted-fg); cursor: pointer; white-space: nowrap; min-height: 36px;
+}
+.tab[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--primary); font-weight: 600; }
+.switcher .tab { flex: 1; min-height: 44px; }
+
+/* ---------- content ---------- */
+h2 { font-size: 13px; font-weight: 650; margin: 0 0 8px; color: var(--muted-fg); letter-spacing: .02em; text-wrap: balance; }
+h3 { font-size: 14px; margin: 0; font-weight: 650; }
+section { min-width: 0; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 18px;
+  padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; color: var(--muted-fg);
+}
+.badge.high { color: var(--risk-high); background: var(--risk-high-bg); border-color: transparent; font-weight: 600; }
+.badge.mid { color: var(--risk-mid); background: var(--risk-mid-bg); border-color: transparent; font-weight: 600; }
+.badge.low { color: var(--risk-low); background: var(--risk-low-bg); border-color: transparent; font-weight: 600; }
+.badge.src-fhir { color: var(--accent-fg); background: var(--accent); border-color: transparent; }
+.badge.src-no_record { color: var(--risk-mid); border-color: currentColor; }
+.badge.src-missing { background: var(--hatch); }
+
+/* ASA */
+.asa { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 16px; align-items: start;
+  padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.asa-class { font-size: 40px; line-height: 1; font-weight: 700; letter-spacing: -.01em; grid-row: span 2; }
+.asa-class small { display: block; font-size: 12px; font-weight: 500; color: var(--muted-fg); letter-spacing: 0; margin-top: 6px; }
+.asa-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.asa ul { margin: 6px 0 0; padding-left: 18px; color: var(--fg); }
+.asa li { margin: 2px 0; }
+
+/* alerts */
+.alerts { display: flex; flex-direction: column; gap: 8px; }
+.alert { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; padding: 10px 12px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--card); }
+.alert.high { background: var(--risk-high-bg); border-color: transparent; }
+.alert.mid { background: var(--risk-mid-bg); border-color: transparent; }
+.alert .cat { font-size: 12px; color: var(--muted-fg); }
+.alert p { margin: 0; grid-column: 2; }
+.empty { color: var(--muted-fg); padding: 10px 0; }
+
+/* scores */
+.scores { display: flex; flex-direction: column; }
+.score { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.score:first-child { padding-top: 0; }
+.score:last-child { border-bottom: 0; }
+.score .val { font-size: 18px; font-weight: 650; }
+.score .val small { font-size: 12px; color: var(--muted-fg); font-weight: 400; }
+.score .est { grid-column: 1 / -1; font-size: 13px; color: var(--muted-fg); }
+.meter { grid-column: 1 / -1; }
+.cells { display: grid; gap: 3px; }
+.cell { height: 12px; border-radius: 3px; background: var(--muted); border: 1px solid var(--border); }
+.cell.on { background: var(--fg); border-color: var(--fg); }
+.cell.maybe { background: var(--hatch), var(--card); }
+.zones { display: grid; gap: 3px; margin-top: 4px; font-size: 11px; color: var(--muted-fg); }
+.zones span { border-top: 1px solid var(--border); padding-top: 2px; text-align: center; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted-fg); }
+.legend i { display: inline-block; width: 14px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; border: 1px solid var(--border); }
+
+/* task panel tables */
+.table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-weight: 600; color: var(--muted-fg); font-size: 12px; background: var(--panel); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.result { white-space: nowrap; }
+.score-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin: 16px 0 8px; }
+.score-head:first-child { margin-top: 0; }
+.note { font-size: 12px; color: var(--muted-fg); margin: 6px 0 0; }
+
+/* fasting timeline */
+.fast { padding: 12px 12px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.axis { position: relative; height: 56px; margin: 0 36px; }
+.axis::before { content: ""; position: absolute; left: 0; right: 0; top: 45px; border-top: 2px solid var(--border); }
+.tick { position: absolute; top: 0; transform: translateX(-50%); text-align: center; font-size: 11px; color: var(--muted-fg); width: 72px; }
+.tick b { display: block; font-size: 12px; color: var(--fg); font-weight: 600; }
+.tick::after { content: ""; position: relative; display: block; width: 10px; height: 10px; border-radius: 50%; background: var(--card); border: 2px solid var(--fg); margin: 3px auto 0; }
+.tick.or::after { background: var(--primary); border-color: var(--primary); }
+.fast ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+
+.list { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.list li:last-child { border-bottom: 0; }
+.list .grow { flex: 1 1 200px; min-width: 0; }
+.list.inactive li { color: var(--muted-fg); }
+
+.summary-text { white-space: pre-wrap; font-size: 13px; line-height: 1.7; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); margin: 0; max-height: 60vh; overflow: auto; }
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.status-line { font-size: 12px; min-height: 18px; }
+.status-line.err { color: var(--risk-high); }
+.status-line.ok { color: var(--risk-low); }
+.disclaimer { font-size: 12px; color: var(--muted-fg); border-top: 1px solid var(--border); padding-top: 12px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .panel { transition: opacity .15s ease; }
+  .loading .panel { opacity: .55; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand">麻醉前評估 <small>FHIR R4 · 臨床決策輔助</small></div>
+    <span class="mode" id="mode">示範資料</span>
+    <form class="runbar" id="runForm" novalidate>
+      <label for="pid">病人 ID</label>
+      <input class="input mono" id="pid" name="pid" value="4202" autocomplete="off" required>
+      <button class="btn primary" id="runBtn" type="submit">執行評估</button>
+      <button class="btn" id="demoBtn" type="button">載入示範</button>
+    </form>
+  </header>
+
+  <div class="context" id="context" aria-live="polite"></div>
+
+  <nav class="switcher tabs" role="tablist" aria-label="切換面板">
+    <button class="tab" role="tab" id="swSummary" aria-selected="true" data-show="summary">評估摘要</button>
+    <button class="tab" role="tab" id="swTask" aria-selected="false" data-show="task">明細與條件</button>
+  </nav>
+
+  <main class="workspace" id="workspace" data-show="summary">
+    <!-- 左：臨床摘要（安全資訊固定在這裡） -->
+    <div class="panel" id="summaryPanel">
+      <p class="status-line" id="status" role="status"></p>
+      <section aria-labelledby="hAsa">
+        <h2 id="hAsa">ASA 身體狀態建議</h2>
+        <div class="asa" id="asa"></div>
+      </section>
+      <section aria-labelledby="hAlerts">
+        <h2 id="hAlerts">需要處理</h2>
+        <div class="alerts" id="alerts"></div>
+      </section>
+      <section aria-labelledby="hScores">
+        <h2 id="hScores">風險分數</h2>
+        <div class="scores" id="scores"></div>
+        <div class="legend" aria-hidden="true">
+          <span><i style="background:var(--fg);border-color:var(--fg)"></i>已確認</span>
+          <span><i style="background:var(--hatch),var(--card)"></i>資料不足，可能為陽性</span>
+          <span><i style="background:var(--muted)"></i>未達</span>
+        </div>
+      </section>
+    </div>
+
+    <!-- 右：任務面板 -->
+    <div class="panel" id="taskPanel">
+      <nav class="tabs" role="tablist" aria-label="評估明細">
+        <button class="tab" role="tab" aria-selected="true" aria-controls="t-items" id="tab-items">評分明細</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="t-meds" id="tab-meds">用藥與禁食</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="t-hx" id="tab-hx">病史與資料</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="t-input" id="tab-input">手術與問卷</button>
+        <button class="tab" role="tab" aria-selected="false" aria-controls="t-text" id="tab-text">摘要文字</button>
+      </nav>
+
+      <div role="tabpanel" id="t-items" aria-labelledby="tab-items"></div>
+
+      <div role="tabpanel" id="t-meds" aria-labelledby="tab-meds" hidden>
+        <section>
+          <h2>術前用藥調整</h2>
+          <div id="meds"></div>
+        </section>
+        <section style="margin-top:20px">
+          <h2>禁食時間（距麻醉誘導）</h2>
+          <div class="fast">
+            <div class="axis" id="axis">
+              <div class="tick" style="left:0%"><b>−8 h</b>油炸、高脂</div>
+              <div class="tick" style="left:25%"><b>−6 h</b>輕食、配方奶</div>
+              <div class="tick" style="left:50%"><b>−4 h</b>母乳</div>
+              <div class="tick" style="left:75%"><b>−2 h</b>清流質</div>
+              <div class="tick or" style="left:100%"><b>0</b>麻醉</div>
+            </div>
+            <ul id="fastExtra"></ul>
+          </div>
+        </section>
+        <section style="margin-top:20px">
+          <h2>氣道</h2>
+          <ul class="list" id="airway"></ul>
+        </section>
+      </div>
+
+      <div role="tabpanel" id="t-hx" aria-labelledby="tab-hx" hidden>
+        <section>
+          <h2>目前診斷</h2>
+          <ul class="list" id="hxActive"></ul>
+        </section>
+        <section style="margin-top:20px">
+          <h2>過去病史（已緩解）</h2>
+          <ul class="list inactive" id="hxInactive"></ul>
+        </section>
+        <section style="margin-top:20px">
+          <h2>過敏</h2>
+          <ul class="list" id="allergies"></ul>
+        </section>
+        <section style="margin-top:20px">
+          <h2>資料限制</h2>
+          <ul class="list" id="limits"></ul>
+        </section>
+      </div>
+
+      <div role="tabpanel" id="t-input" aria-labelledby="tab-input" hidden>
+        <form id="caseForm" novalidate>
+          <section>
+            <h2>手術</h2>
+            <div class="grid2">
+              <label class="field"><span>術式</span><input class="input" id="procedure" value="腹腔鏡大腸切除"></label>
+              <label class="field"><span>手術日期</span><input class="input" id="sdate" type="date" value="2026-10-01"></label>
+              <label class="field"><span>麻醉方式</span>
+                <select class="input" id="atype">
+                  <option value="general">全身麻醉</option>
+                  <option value="regional">區域麻醉</option>
+                  <option value="neuraxial">脊椎/硬膜外</option>
+                  <option value="sedation">鎮靜</option>
+                </select>
+              </label>
+            </div>
+            <label class="check"><input type="checkbox" id="highrisk" checked> RCRI 高風險手術（腹腔、胸腔、鼠蹊上血管）</label>
+            <label class="check"><input type="checkbox" id="emergency"> 緊急手術</label>
+            <label class="check"><input type="checkbox" id="opioids" checked> 術後預期使用鴉片類止痛</label>
+          </section>
+          <section style="margin-top:20px">
+            <h2>術前問卷（FHIR 通常沒有的資料）</h2>
+            <div id="questions"></div>
+            <div class="grid2" style="margin-top:12px">
+              <label class="field"><span>頸圍（cm）</span><input class="input num" id="neck" type="number" min="20" max="80" step="0.5" value="42"></label>
+              <label class="field"><span>Mallampati</span>
+                <select class="input" id="mallampati">
+                  <option value="">未評估</option><option>1</option><option selected>2</option><option>3</option><option>4</option>
+                </select>
+              </label>
+            </div>
+          </section>
+          <section style="margin-top:20px">
+            <h2>連線</h2>
+            <label class="field"><span>API 金鑰（服務有設定 AGENT_API_KEY 時才需要，只存在這個分頁）</span>
+              <input class="input mono" id="apikey" type="password" autocomplete="off"></label>
+          </section>
+        </form>
+      </div>
+
+      <div role="tabpanel" id="t-text" aria-labelledby="tab-text" hidden>
+        <div class="row-actions">
+          <span class="muted" style="font-size:12px">可貼入麻醉前訪視紀錄</span>
+          <button class="btn" type="button" id="copyBtn">複製摘要</button>
+        </div>
+        <pre class="summary-text" id="summaryText"></pre>
+      </div>
+
+      <p class="disclaimer" id="disclaimer"></p>
+    </div>
+  </main>
+</div>
+
+<script type="application/json" id="demoData">{"patient":{"patient_id":"4202","name":"Arunoday Saikia","gender":"male","birth_date":"1964-03-15","age":62,"reference_date":"2026-10-01","conditions":[{"text":"kidney biopsy (membranous nephropathy) - 2 years ago","categories":[],"clinical_status":"resolved","active":false,"onset":null,"source":"Condition/4205"},{"text":"laparoscopic cholecystectomy - 5 years ago","categories":[],"clinical_status":"resolved","active":false,"onset":null,"source":"Condition/4207"},{"text":"diabetic nephropathy stage 3a","categories":["chronic_kidney_disease","diabetes"],"clinical_status":"active","active":true,"onset":null,"source":"Condition/4208"},{"text":"membranous nephropathy","categories":["chronic_kidney_disease"],"clinical_status":"active","active":true,"onset":null,"source":"Condition/4210"}],"unclassified_conditions":[],"medications":[{"name":"Lisinopril 10 MG","categories":["ace_inhibitor_arb"],"status":"active","source":"MedicationRequest/100441","sources":["MedicationRequest/100441","MedicationRequest/100456"]},{"name":"empagliflozin 10mg daily","categories":["sglt2_inhibitor"],"status":"active","source":"MedicationStatement/4212","sources":["MedicationStatement/4212"]},{"name":"losartan 50mg daily","categories":["ace_inhibitor_arb"],"status":"active","source":"MedicationStatement/4214","sources":["MedicationStatement/4214"]},{"name":"torsemide 10mg daily","categories":["diuretic"],"status":"active","source":"MedicationStatement/4216","sources":["MedicationStatement/4216"]}],"allergies":[],"measurements":{},"smoking_status":"unknown"},"surgery":{"procedure":"腹腔鏡大腸切除","scheduled_date":"2026-10-01","high_risk_surgery":true,"emergency":false,"anesthesia_type":"general","postoperative_opioids":true},"asa":{"suggested_class":3,"emergency":false,"label":"ASA III","reasons":["ASA III：糖尿病合併腎臟疾病（標的器官損傷）","ASA II：糖尿病","ASA II：腎臟疾病（慢性腎病/腎病變）"],"needs_review":false,"confirmed":false},"scores":[{"name":"RCRI","score":1,"max_possible_score":2,"max_score":6,"unknown_items":1,"no_record_items":4,"risk_category":"中","estimated_risk":"術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%","probability":null,"items":[{"label":"高風險手術（腹腔/胸腔/鼠蹊上血管）","met":true,"source":"request","evidence":"腹腔鏡大腸切除"},{"label":"缺血性心臟病","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"心衰竭病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"腦血管疾病病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"使用胰島素治療","met":false,"source":"no_record","evidence":"FHIR 無胰島素用藥紀錄，暫視為陰性"},{"label":"術前 Creatinine > 2.0 mg/dL","met":null,"source":"missing","evidence":"FHIR 無資料"}],"note":"1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認","reference":"Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017"},{"name":"STOP-BANG","score":4,"max_possible_score":8,"max_score":8,"unknown_items":4,"no_record_items":0,"risk_category":"中～高","estimated_risk":null,"probability":null,"items":[{"label":"S 大聲打鼾","met":true,"source":"questionnaire","evidence":null},{"label":"T 白天疲倦","met":null,"source":"missing","evidence":"未提供"},{"label":"O 被觀察到呼吸中止","met":null,"source":"missing","evidence":"未提供"},{"label":"P 高血壓（或接受治療）","met":null,"source":"missing","evidence":"無高血壓診斷，但使用 Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily（可能為腎臟/心臟保護），請確認"},{"label":"B BMI > 35","met":null,"source":"missing","evidence":"FHIR 無資料"},{"label":"A 年齡 > 50","met":true,"source":"fhir","evidence":"62 歲"},{"label":"N 頸圍 > 40 cm","met":true,"source":"questionnaire","evidence":"42 cm"},{"label":"G 男性","met":true,"source":"fhir","evidence":"male"}],"note":"4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示","reference":"Chung F, Anesthesiology 2008; Chest 2016"},{"name":"Apfel PONV","score":1,"max_possible_score":3,"max_score":4,"unknown_items":2,"no_record_items":0,"risk_category":"低～高","estimated_risk":"術後噁心嘔吐機率約 21.0%–61.0%","probability":null,"items":[{"label":"女性","met":false,"source":"fhir","evidence":"male"},{"label":"不吸菸","met":null,"source":"missing","evidence":"FHIR 無吸菸狀態"},{"label":"PONV 或暈動症病史","met":null,"source":"missing","evidence":"問卷未填"},{"label":"術後使用鴉片類藥物","met":true,"source":"request","evidence":null}],"note":"2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","reference":"Apfel CC, Anesthesiology 1999"}],"airway":["Mallampati 2 級（問卷），未達困難插管警示門檻","未發現困難氣道危險因子（仍須麻醉前實際評估張口度、頸部活動度等）"],"alerts":[{"severity":"high","category":"藥物交互作用","message":"同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能"},{"severity":"moderate","category":"資料缺漏","message":"查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無 Hb 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"查無 血小板 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無身高/體重，無法計算 BMI"}],"medication_advice":[{"medication":"empagliflozin 10mg daily","category":"sglt2_inhibitor","advice":"SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒"},{"medication":"Lisinopril 10 MG、losartan 50mg daily","category":"ace_inhibitor_arb","advice":"ACEI/ARB 可考慮術前 24 小時停用，以減少誘導後低血壓"},{"medication":"torsemide 10mg daily","category":"diuretic","advice":"利尿劑手術當日早晨通常停用，注意電解質"}],"fasting_instructions":["清流質（水、無渣果汁、黑咖啡/茶）：術前 2 小時前可飲用","母乳：術前 4 小時","配方奶、非人乳、輕食：術前 6 小時","油炸、高脂或肉類餐點：術前 8 小時","糖尿病病人可能有胃輕癱，注意吸入風險；禁食期間監測血糖"],"summary":"【病人】Arunoday Saikia（男，62 歲）\n【手術】腹腔鏡大腸切除，2026-10-01\n【相關病史】腎臟疾病（慢性腎病/腎病變）、糖尿病\n【ASA 建議】ASA III（待醫師確認）\n【RCRI】1–2/6 分，風險 中，術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%\n【STOP-BANG】4–8/8 分，風險 中～高\n【Apfel PONV】1–3/4 分，風險 低～高，術後噁心嘔吐機率約 21.0%–61.0%\n【重要警示】同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能\n【注意事項】查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗\n【氣道】Mallampati 2 級（問卷），未達困難插管警示門檻；未發現困難氣道危險因子（仍須麻醉前實際評估張口度、頸部活動度等）\n【用藥調整】empagliflozin 10mg daily：SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；Lisinopril 10 MG、losartan 50mg daily：ACEI/ARB 可考慮術前 24 小時停用，以減少誘導後低血壓；torsemide 10mg daily：利尿劑手術當日早晨通常停用，注意電解質\n【資料限制】查無 Hb 檢驗結果；查無 血小板 檢驗結果；糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗；查無身高/體重，無法計算 BMI；RCRI：1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認；STOP-BANG：4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示；Apfel PONV：2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","narrative":null,"write_back":null,"disclaimer":"本評估由系統依 FHIR 紀錄自動產生，僅供麻醉前訪視參考，ASA 分級與所有建議須由麻醉科醫師親自確認，不能取代臨床判斷。"}</script>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const API_BASE = window.ANESTHESIA_API_BASE || "/";
+
+  const SRC = { fhir: "FHIR", no_record: "無紀錄", questionnaire: "問卷", request: "手術資料", missing: "缺資料" };
+  const MET = (m) => (m === true ? "符合" : m === false ? "不符合" : "未知");
+  const SEX = { male: "男", female: "女", other: "其他", unknown: "未知" };
+  const MED_CAT = {
+    vitamin_k_antagonist: "Warfarin", doac: "DOAC", heparin: "Heparin/LMWH", antiplatelet: "抗血小板",
+    insulin: "胰島素", sglt2_inhibitor: "SGLT2 抑制劑", glp1_agonist: "GLP-1 促效劑", oral_hypoglycemic: "口服降血糖",
+    ace_inhibitor_arb: "ACEI / ARB", beta_blocker: "β 阻斷劑", diuretic: "利尿劑", statin: "Statin",
+    maoi: "MAOI", systemic_corticosteroid: "類固醇",
+  };
+  const COND_ZH = {
+    hypertension: "高血壓", diabetes: "糖尿病", ischemic_heart_disease: "缺血性心臟病", myocardial_infarction: "心肌梗塞",
+    heart_failure: "心衰竭", cerebrovascular_disease: "腦血管疾病", chronic_kidney_disease: "腎臟疾病", dialysis: "透析",
+    obstructive_sleep_apnea: "OSA", copd: "COPD", asthma: "氣喘", atrial_fibrillation: "心房顫動",
+    valvular_heart_disease: "瓣膜疾病", pulmonary_hypertension: "肺高壓", cirrhosis: "肝硬化", pacemaker: "心律調節器",
+    obesity: "肥胖", pregnancy: "懷孕", malignant_hyperthermia: "惡性高熱", difficult_airway: "困難氣道",
+    ponv_history: "PONV 病史", motion_sickness: "暈動症",
+  };
+  // 各分數的風險區間（與後端 scoring.py 一致）
+  const ZONES = {
+    "RCRI": [[0, 0, "低"], [1, 2, "中"], [3, 6, "高"]],
+    "STOP-BANG": [[0, 2, "低"], [3, 4, "中"], [5, 8, "高"]],
+    "Apfel PONV": [[0, 1, "低"], [2, 2, "中"], [3, 4, "高"]],
+  };
+  const riskClass = (txt) => {
+    const t = String(txt || "");
+    if (t.startsWith("高") || t.endsWith("高")) return "high";
+    if (t.includes("中")) return "mid";
+    if (t.startsWith("低")) return "low";
+    return "";
+  };
+  const QUESTIONS = [
+    ["snoring", "大聲打鼾（S）", true],
+    ["tired", "白天疲倦嗜睡（T）", null],
+    ["observed_apnea", "被觀察到睡眠呼吸中止（O）", null],
+    ["history_ponv", "過去術後噁心嘔吐", null],
+    ["motion_sickness", "暈車、暈船", null],
+  ];
+
+  // ---------- 問卷三態選項 ----------
+  $("questions").innerHTML = QUESTIONS.map(([key, label, def]) => `
+    <div class="qrow"><span>${label}</span>
+      <span class="tri" role="radiogroup" aria-label="${label}">
+        ${[["yes", "是"], ["no", "否"], ["", "未答"]].map(([v, t]) => `
+          <label><input type="radio" name="q_${key}" value="${v}" ${(def === true && v === "yes") || (def === null && v === "") ? "checked" : ""}><span>${t}</span></label>`).join("")}
+      </span></div>`).join("");
+
+  // ---------- 渲染 ----------
+  function render(r) {
+    const p = r.patient, s = r.surgery;
+    $("context").innerHTML = `
+      <span class="who">${esc(p.name || "未具名病人")}</span>
+      <dl>
+        <div><dt>性別/年齡</dt><dd class="num">${esc(SEX[p.gender] || "未知")} · ${p.age ?? "?"} 歲</dd></div>
+        <div><dt>病人 ID</dt><dd class="mono">${esc(p.patient_id)}</dd></div>
+        <div><dt>手術</dt><dd>${esc(s.procedure || "未填")}${s.emergency ? "（緊急）" : ""}</dd></div>
+        <div><dt>日期</dt><dd class="num">${esc(s.scheduled_date || "未填")}</dd></div>
+      </dl>`;
+
+    // ASA
+    const roman = (r.asa.label.match(/ASA\s+([IVX]+)/) || [])[1] || r.asa.suggested_class;
+    $("asa").innerHTML = `
+      <div class="asa-class">${esc(roman)}${r.asa.emergency ? " E" : ""}<small>ASA</small></div>
+      <div class="asa-badges">
+        <span class="badge">待醫師確認</span>
+        ${r.asa.needs_review ? '<span class="badge mid">需人工判讀</span>' : ""}
+        ${r.asa.emergency ? '<span class="badge high">緊急手術</span>' : ""}
+      </div>
+      <ul>${r.asa.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+
+    // 警示：high / moderate 放左側；info 進資料限制
+    const urgent = r.alerts.filter((a) => a.severity !== "info");
+    $("alerts").innerHTML = urgent.length
+      ? urgent.map((a) => {
+          const cls = a.severity === "high" ? "high" : "mid";
+          return `<div class="alert ${cls}">
+            <span class="badge ${cls}">${a.severity === "high" ? "高" : "中"}</span>
+            <span class="cat">${esc(a.category)}</span>
+            <p>${esc(a.message)}</p></div>`;
+        }).join("")
+      : '<p class="empty">沒有高或中等級的警示。</p>';
+
+    // 分數：離散格子，實心＝已確認，斜線＝資料不足可能為陽性
+    $("scores").innerHTML = r.scores.map((sc) => {
+      const range = sc.unknown_items ? `${sc.score}–${sc.max_possible_score}` : `${sc.score}`;
+      const cols = `repeat(${sc.max_score}, minmax(0, 1fr))`;
+      const cells = Array.from({ length: sc.max_score }, (_, i) =>
+        `<span class="cell ${i < sc.score ? "on" : i < sc.max_possible_score ? "maybe" : ""}"></span>`).join("");
+      const zones = (ZONES[sc.name] || []).map(([a, b, t]) => {
+        const from = Math.max(a, 1), to = Math.min(b, sc.max_score);
+        return to >= from ? `<span style="grid-column:${from} / ${to + 1}">${t}</span>` : "";
+      }).join("");
+      return `<div class="score">
+        <h3>${esc(sc.name)}</h3>
+        <span class="badge ${riskClass(sc.risk_category)}">風險 ${esc(sc.risk_category)}</span>
+        <div class="val num">${range}<small> / ${sc.max_score} 分</small></div>
+        <span></span>
+        <div class="meter" role="img" aria-label="${esc(sc.name)} ${range} / ${sc.max_score} 分">
+          <div class="cells" style="grid-template-columns:${cols}">${cells}</div>
+          <div class="zones" style="grid-template-columns:${cols}">${zones}</div>
+        </div>
+        ${sc.estimated_risk ? `<div class="est">${esc(sc.estimated_risk)}</div>` : ""}
+      </div>`;
+    }).join("");
+
+    // 評分明細
+    $("t-items").innerHTML = r.scores.map((sc) => `
+      <div class="score-head"><h3>${esc(sc.name)}</h3>
+        <span class="muted num" style="font-size:12px">${sc.unknown_items ? `${sc.score}–${sc.max_possible_score}` : sc.score} / ${sc.max_score} 分</span></div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>項目</th><th>結果</th><th>來源</th><th>依據</th></tr></thead>
+        <tbody>${sc.items.map((i) => `<tr>
+          <td>${esc(i.label)}</td>
+          <td class="result">${MET(i.met)}</td>
+          <td><span class="badge src-${esc(i.source)}">${SRC[i.source] || esc(i.source)}</span></td>
+          <td class="muted">${esc(i.evidence || "")}</td></tr>`).join("")}</tbody>
+      </table></div>
+      ${sc.note ? `<p class="note">${esc(sc.note)}</p>` : ""}
+      ${sc.reference ? `<p class="note">參考：${esc(sc.reference)}</p>` : ""}`).join("");
+
+    // 用藥
+    $("meds").innerHTML = r.medication_advice.length
+      ? `<div class="table-wrap"><table><thead><tr><th>類別</th><th>藥物</th><th>建議</th></tr></thead><tbody>
+          ${r.medication_advice.map((m) => `<tr><td style="white-space:nowrap">${esc(MED_CAT[m.category] || m.category)}</td>
+            <td>${esc(m.medication)}</td><td>${esc(m.advice)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="empty">沒有需要調整的用藥。</p>';
+    $("fastExtra").innerHTML = r.fasting_instructions.slice(4).map((x) => `<li>${esc(x)}</li>`).join("");
+    $("airway").innerHTML = r.airway.map((x) => `<li>${esc(x)}</li>`).join("") || '<li class="muted">無資料</li>';
+
+    // 病史
+    const condRow = (c) => `<li><span class="grow">${esc(c.text)}</span>
+      ${c.categories.map((k) => `<span class="badge">${esc(COND_ZH[k] || k)}</span>`).join("")}
+      ${c.categories.length ? "" : '<span class="badge">未分類</span>'}</li>`;
+    const act = p.conditions.filter((c) => c.active), inact = p.conditions.filter((c) => !c.active);
+    $("hxActive").innerHTML = act.map(condRow).join("") || '<li class="muted">FHIR 中沒有目前診斷</li>';
+    $("hxInactive").innerHTML = inact.map(condRow).join("") || '<li>無</li>';
+    $("allergies").innerHTML = p.allergies.length
+      ? p.allergies.map((a) => `<li><span class="grow">${esc(a.substance)}${a.reactions.length ? `（${esc(a.reactions.join("、"))}）` : ""}</span>
+          ${a.criticality === "high" ? '<span class="badge high">高危險</span>' : ""}
+          ${a.anesthesia_relevant ? '<span class="badge mid">麻醉相關</span>' : ""}</li>`).join("")
+      : '<li class="muted">FHIR 中沒有過敏紀錄（無紀錄不等於無過敏）</li>';
+    const limits = [
+      ...r.alerts.filter((a) => a.severity === "info").map((a) => a.message),
+      ...p.unclassified_conditions.map((c) => `未能自動分類：${c}`),
+      ...r.scores.filter((sc) => sc.note).map((sc) => `${sc.name}：${sc.note}`),
+    ];
+    $("limits").innerHTML = limits.map((x) => `<li>${esc(x)}</li>`).join("") || "<li>無</li>";
+
+    $("summaryText").textContent = r.summary;
+    $("disclaimer").textContent = r.disclaimer;
+  }
+
+  // ---------- 分頁 ----------
+  function selectTab(tab) {
+    const list = tab.parentElement;
+    list.querySelectorAll(".tab").forEach((t) => {
+      const on = t === tab;
+      t.setAttribute("aria-selected", on);
+      const panel = t.getAttribute("aria-controls");
+      if (panel) $(panel).hidden = !on;
+    });
+    if (tab.dataset.show) $("workspace").dataset.show = tab.dataset.show;
+  }
+  document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => selectTab(t)));
+
+  // ---------- 執行評估 ----------
+  const triVal = (key) => {
+    const v = (document.querySelector(`input[name="q_${key}"]:checked`) || {}).value;
+    return v === "yes" ? true : v === "no" ? false : null;
+  };
+  function buildRequest() {
+    const neck = parseFloat($("neck").value);
+    const mp = $("mallampati").value;
+    return {
+      patient_id: $("pid").value.trim(),
+      surgery: {
+        procedure: $("procedure").value.trim() || null,
+        scheduled_date: $("sdate").value || null,
+        high_risk_surgery: $("highrisk").checked,
+        emergency: $("emergency").checked,
+        anesthesia_type: $("atype").value,
+        postoperative_opioids: $("opioids").checked ? true : null,
+      },
+      questionnaire: {
+        ...Object.fromEntries(QUESTIONS.map(([k]) => [k, triVal(k)])),
+        neck_circumference_cm: Number.isFinite(neck) ? neck : null,
+        mallampati: mp ? Number(mp) : null,
+      },
+      include_narrative: false,
+      write_back: false,
+    };
+  }
+  function setStatus(text, kind) {
+    $("status").textContent = text;
+    $("status").className = "status-line" + (kind ? " " + kind : "");
+  }
+  function setMode(live) {
+    $("mode").textContent = live ? "即時 · FHIR" : "示範資料";
+    $("mode").classList.toggle("live", live);
+  }
+
+  async function run(ev) {
+    ev.preventDefault();
+    const req = buildRequest();
+    if (!req.patient_id) { setStatus("請輸入病人 ID。", "err"); $("pid").focus(); return; }
+    const headers = { "Content-Type": "application/json" };
+    const key = $("apikey").value.trim();
+    if (key) headers.Authorization = `Bearer ${key}`;
+    $("runBtn").disabled = true; $("runBtn").textContent = "評估中…";
+    document.body.classList.add("loading");
+    setStatus("正在讀取 FHIR 資料並計算…");
+    try {
+      const res = await fetch(`${API_BASE}assessments`, { method: "POST", headers, body: JSON.stringify(req) });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = res.status === 401 ? "API 金鑰錯誤或未填，請到「手術與問卷」分頁的連線欄位填寫。"
+          : res.status === 404 ? `找不到病人 ${req.patient_id}，請確認 ID。`
+          : res.status === 504 ? "FHIR 伺服器逾時，請稍後再試。"
+          : (typeof body.detail === "string" ? body.detail : `評估失敗（HTTP ${res.status}）`);
+        throw new Error(msg);
+      }
+      render(body); setMode(true);
+      setStatus(`已完成 ${new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })}`, "ok");
+    } catch (e) {
+      const msg = e instanceof TypeError ? "無法連線評估服務。請確認服務已啟動，畫面仍顯示上一次的結果。" : e.message;
+      setStatus(msg, "err");
+    } finally {
+      $("runBtn").disabled = false; $("runBtn").textContent = "執行評估";
+      document.body.classList.remove("loading");
+    }
+  }
+  $("runForm").addEventListener("submit", run);
+  $("caseForm").addEventListener("submit", run);
+
+  // API 金鑰只存在本分頁
+  try { $("apikey").value = sessionStorage.getItem("anesthesia_api_key") || ""; } catch (_) {}
+  $("apikey").addEventListener("change", () => { try { sessionStorage.setItem("anesthesia_api_key", $("apikey").value); } catch (_) {} });
+
+  // 複製摘要
+  $("copyBtn").addEventListener("click", async () => {
+    const text = $("summaryText").textContent;
+    try { await navigator.clipboard.writeText(text); $("copyBtn").textContent = "已複製"; }
+    catch (_) {
+      const range = document.createRange(); range.selectNodeContents($("summaryText"));
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+      $("copyBtn").textContent = "已選取，請按 Ctrl+C";
+    }
+    setTimeout(() => ($("copyBtn").textContent = "複製摘要"), 2000);
+  });
+
+  // 示範資料
+  const demo = JSON.parse($("demoData").textContent);
+  function loadDemo() {
+    render(demo); setMode(false);
+    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果。");
+  }
+  $("demoBtn").addEventListener("click", loadDemo);
+  loadDemo();
+})();
+</script>
+
+</body>
+</html>

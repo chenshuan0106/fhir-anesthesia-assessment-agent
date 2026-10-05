@@ -60,6 +60,19 @@ docker build -t fhir-anesthesia-agent .
 docker run --env-file .env -p 8000:8000 fhir-anesthesia-agent
 ```
 
+## 網頁介面
+
+啟動服務後開啟 `http://localhost:8000/`（會導向 `/ui/`），就是給麻醉科醫師用的評估工作區。介面設計遵循 [MediPrisma](https://github.com/voho0000/medical-note-smart-on-fhir) 的 `DESIGN.md` 與色彩變數（Apache-2.0）：
+
+- **上方**：輸入病人 ID 並執行評估；下方固定顯示病人姓名、年齡、術式與日期。
+- **左側評估摘要**：ASA 建議（附理由與「待醫師確認」、「需人工判讀」標記）、需要處理的警示、三個風險分數。分數以格子呈現：實心＝已確認，斜線＝資料不足、可能為陽性。
+- **右側明細**：評分明細（每一項標示來源：FHIR／無紀錄／問卷／手術資料／缺資料）、用藥與禁食時間軸、病史與資料限制、手術與問卷輸入、可複製的摘要文字。
+- 手機（寬度小於 768px）改為單一面板，用上方切換列切換摘要與明細；支援深色模式。
+- 內建 HAPI 測試病人 4202 的示範資料，未連線時也能看到完整畫面。
+- 網頁不會寫回 FHIR（固定 `write_back: false`）。若服務設定了 `AGENT_API_KEY`，在「手術與問卷」分頁的連線欄位填入，金鑰只保存在該瀏覽器分頁。
+
+介面是單一 HTML 檔（`static/index.html`），不依賴外部 CDN 或字型，院內網路也能使用。
+
 ## API
 
 | Method | Path | 說明 |

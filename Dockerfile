@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY anesthesia_agent ./anesthesia_agent
 COPY app.py .
+COPY static ./static
 
 RUN useradd --create-home appuser
 USER appuser

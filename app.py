@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import hmac
 from datetime import date
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.openapi.utils import get_openapi
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from anesthesia_agent.agent import AnesthesiaAssessmentAgent
 from anesthesia_agent.config import Settings
@@ -43,6 +46,16 @@ def require_api_key(
 def _fhir_http_error(e: FhirError) -> HTTPException:
     status = e.status_code if e.status_code in (404, 504) else 502
     return HTTPException(status_code=status, detail=str(e))
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+app.mount("/ui", StaticFiles(directory=STATIC_DIR, html=True), name="ui")
+
+
+@app.get("/", include_in_schema=False)
+async def index() -> RedirectResponse:
+    """網頁介面。"""
+    return RedirectResponse("/ui/")
 
 
 @app.get("/health", tags=["system"])
