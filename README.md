@@ -60,6 +60,19 @@ docker build -t fhir-anesthesia-agent .
 docker run --env-file .env -p 8000:8000 fhir-anesthesia-agent
 ```
 
+## 建立測試病人
+
+公開測試站（`hapi.fhir.org`）會定期清除資料，之前上傳的測試病人可能消失。執行以下指令可建立或還原一位示範病人：
+
+```bash
+python -m anesthesia_agent.seed
+```
+
+- 寫入 `.env` 的 `FHIR_BASE_URL`，寫入前會顯示伺服器網址並要求確認（加 `--yes` 可略過）。
+- 病人 ID 固定為 `anesthesia-demo-1`（可用 `--patient-id` 指定，需含英文字母），內容與 HAPI 測試病人 4202 相同：糖尿病腎病變、膜性腎病變，以及 Lisinopril（兩筆處方）、Losartan、Empagliflozin、Torsemide。
+- 以 PUT 寫入固定 ID，重複執行不會產生重複資料。
+- **只可對測試用伺服器執行，切勿寫入正式院內 FHIR。**
+
 ## 網頁介面
 
 啟動服務後開啟 `http://localhost:8000/`（會導向 `/ui/`），就是給麻醉科醫師用的評估工作區。介面設計遵循 [MediPrisma](https://github.com/voho0000/medical-note-smart-on-fhir) 的 `DESIGN.md` 與色彩變數（Apache-2.0）：

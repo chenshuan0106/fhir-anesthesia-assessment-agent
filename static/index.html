@@ -247,7 +247,7 @@ td.result { white-space: nowrap; }
     <span class="mode" id="mode">示範資料</span>
     <form class="runbar" id="runForm" novalidate>
       <label for="pid">病人 ID</label>
-      <input class="input mono" id="pid" name="pid" value="4202" autocomplete="off" required>
+      <input class="input mono" id="pid" name="pid" value="anesthesia-demo-1" autocomplete="off" required>
       <button class="btn primary" id="runBtn" type="submit">執行評估</button>
       <button class="btn" id="demoBtn" type="button">載入示範</button>
     </form>
@@ -601,6 +601,10 @@ td.result { white-space: nowrap; }
   async function run(ev) {
     ev.preventDefault();
     const req = buildRequest();
+    if (window.ANESTHESIA_PREVIEW) {
+      setStatus("這是介面預覽，只能看示範資料。要評估真實病人，請在本機啟動服務後開 http://localhost:8000/。", "err");
+      return;
+    }
     if (!req.patient_id) { setStatus("請輸入病人 ID。", "err"); $("pid").focus(); return; }
     const headers = { "Content-Type": "application/json" };
     const key = $("apikey").value.trim();
@@ -613,7 +617,9 @@ td.result { white-space: nowrap; }
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = res.status === 401 ? "API 金鑰錯誤或未填，請到「手術與問卷」分頁的連線欄位填寫。"
-          : res.status === 404 ? `找不到病人 ${req.patient_id}，請確認 ID。`
+          : res.status === 404 && typeof body.detail === "string" && body.detail.includes("Patient/")
+            ? `找不到病人 ${req.patient_id}，請確認 ID。`
+          : res.status === 404 ? "找不到評估服務（API 路徑錯誤）。請確認是從評估服務的網址開啟這個頁面。"
           : res.status === 504 ? "FHIR 伺服器逾時，請稍後再試。"
           : (typeof body.detail === "string" ? body.detail : `評估失敗（HTTP ${res.status}）`);
         throw new Error(msg);
@@ -651,7 +657,7 @@ td.result { white-space: nowrap; }
   const demo = JSON.parse($("demoData").textContent);
   function loadDemo() {
     render(demo); setMode(false);
-    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果。");
+    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果；測試病人可用 python -m anesthesia_agent.seed 建立。");
   }
   $("demoBtn").addEventListener("click", loadDemo);
   loadDemo();
