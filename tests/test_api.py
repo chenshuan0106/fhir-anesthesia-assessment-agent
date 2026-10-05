@@ -53,3 +53,23 @@ def test_dify_openapi_schema(client):
     assert schema["servers"][0]["url"] == "http://testserver"
     ops = {op["operationId"] for path in schema["paths"].values() for op in path.values()}
     assert ops == {"getPatientSnapshot", "assessAnesthesiaRisk"}
+
+
+def test_web_ui_served(client):
+    c = client()
+    r = c.get("/", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == "/ui/"
+    page = c.get("/ui/")
+    assert page.status_code == 200
+    assert "麻醉前評估" in page.text
+    # 內建示範資料可被解析，且欄位與 API 回應一致
+    import json, re
+    demo = json.loads(re.search(r'<script type="application/json" id="demoData">(.*?)</script>', page.text, re.S).group(1))
+    from anesthesia_agent.models import AssessmentResult
+    assert AssessmentResult.model_validate(demo).asa.suggested_class == 3
+
+
+def test_web_ui_does_not_change_api_auth(client):
+    c = client(api_key="k1")
+    assert c.get("/ui/").status_code == 200
+    assert c.post("/assessments", json={"patient_id": PID}).status_code == 401
