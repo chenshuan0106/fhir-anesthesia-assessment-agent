@@ -1,0 +1,2 @@
+# Windows 批次檔必須使用 CRLF 換行
+*.bat text eol=crlf
