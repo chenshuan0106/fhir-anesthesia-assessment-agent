@@ -37,6 +37,18 @@ A FHIR-based agent for supporting preoperative anesthesia assessment.
 
 代碼集（LOINC、SNOMED CT、ICD-10/ICD-10-CM、ATC ＋ 中英文關鍵字）集中在 [`anesthesia_agent/terminology.py`](anesthesia_agent/terminology.py)，可依院內術語或 TW Core IG 擴充。
 
+## Windows 一鍵啟動
+
+在檔案總管雙擊專案資料夾裡的 **`start.bat`**，會依序：
+
+1. `git pull --ff-only` 更新程式碼（沒有 git 或無法更新時，用目前版本繼續）
+2. 檢查 `.venv` 虛擬環境；不存在或無法使用（例如從另一台電腦複製來的）就自動重建
+3. 安裝 `requirements.txt` 的套件
+4. 沒有 `.env` 時從 `.env.example` 建立
+5. 啟動服務並開啟 `http://localhost:8000/`；在視窗按 Ctrl+C 停止
+
+`start.bat` 以自己所在的資料夾為專案位置，放在不同電腦、不同路徑都能用。`.venv` 與 `.env` 每台電腦各自建立，不要在電腦之間複製或用雲端硬碟同步。
+
 ## 快速開始
 
 ```bash
