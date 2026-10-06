@@ -1,20 +1,24 @@
 """FastAPI 服務：提供麻醉評估 REST API，並可作為 Dify Agent 的自訂工具（OpenAPI）。"""
 from __future__ import annotations
 
+import dataclasses
 import hmac
+import time
 from datetime import date
 from pathlib import Path
-from typing import Optional
+from html import escape
+from typing import Callable, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.openapi.utils import get_openapi
-from fastapi.responses import RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from anesthesia_agent.agent import AnesthesiaAssessmentAgent
 from anesthesia_agent.config import Settings
 from anesthesia_agent.fhir_client import FhirError
 from anesthesia_agent.models import AssessmentRequest, AssessmentResult, PatientSnapshot
+from anesthesia_agent.smart import COOKIE_NAME, DEFAULT_SCOPES, SmartError, SmartManager, SmartSession
 
 app = FastAPI(
     title="FHIR Anesthesia Assessment Agent",
@@ -27,20 +31,53 @@ def get_settings() -> Settings:
     return Settings.from_env()
 
 
-def get_agent(settings: Settings = Depends(get_settings)) -> AnesthesiaAssessmentAgent:
-    return AnesthesiaAssessmentAgent(settings)
+_smart_manager = SmartManager()
+
+
+def get_smart() -> SmartManager:
+    return _smart_manager
+
+
+def current_smart(request: Request, smart: SmartManager = Depends(get_smart)) -> Optional[SmartSession]:
+    """目前瀏覽器的 SMART 工作階段（未經 SMART 啟動則為 None）。"""
+    return smart.session(request.cookies.get(COOKIE_NAME))
+
+
+def get_agent_factory() -> Callable[[Settings], AnesthesiaAssessmentAgent]:
+    return AnesthesiaAssessmentAgent
+
+
+def get_agent(
+    settings: Settings = Depends(get_settings),
+    session: Optional[SmartSession] = Depends(current_smart),
+    factory: Callable[[Settings], AnesthesiaAssessmentAgent] = Depends(get_agent_factory),
+) -> AnesthesiaAssessmentAgent:
+    """SMART 啟動時改用該次授權的 FHIR 伺服器與存取權杖。"""
+    if session:
+        settings = dataclasses.replace(settings, fhir_base_url=session.iss, fhir_auth_token=session.access_token)
+    return factory(settings)
 
 
 def require_api_key(
     authorization: Optional[str] = Header(None),
     settings: Settings = Depends(get_settings),
+    session: Optional[SmartSession] = Depends(current_smart),
 ) -> None:
-    """若設定 AGENT_API_KEY，所有病人資料端點都需帶 `Authorization: Bearer <key>`。"""
-    if not settings.agent_api_key:
+    """若設定 AGENT_API_KEY，病人資料端點需帶 `Authorization: Bearer <key>`；經 SMART 授權的工作階段除外。"""
+    if session or not settings.agent_api_key:
         return
     token = (authorization or "").removeprefix("Bearer ").strip()
     if not hmac.compare_digest(token, settings.agent_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+
+def _check_smart_patient(session: Optional[SmartSession], patient_id: str) -> None:
+    """SMART 權杖只授權啟動時的那位病人。"""
+    if session and patient_id != session.patient_id:
+        raise HTTPException(
+            status_code=403,
+            detail=f"此 SMART 授權只限病人 {session.patient_id}，要評估其他病人請從 EHR 重新啟動",
+        )
 
 
 def _fhir_http_error(e: FhirError) -> HTTPException:
@@ -75,7 +112,9 @@ async def patient_snapshot(
     patient_id: str,
     reference_date: Optional[date] = Query(None, description="計算年齡與資料時效的基準日，預設今天"),
     agent: AnesthesiaAssessmentAgent = Depends(get_agent),
+    session: Optional[SmartSession] = Depends(current_smart),
 ) -> PatientSnapshot:
+    _check_smart_patient(session, patient_id)
     try:
         return await agent.snapshot(patient_id, reference_date)
     except FhirError as e:
@@ -90,7 +129,14 @@ async def patient_snapshot(
     dependencies=[Depends(require_api_key)],
     tags=["assessment"],
 )
-async def assess(req: AssessmentRequest, agent: AnesthesiaAssessmentAgent = Depends(get_agent)) -> AssessmentResult:
+async def assess(
+    req: AssessmentRequest,
+    agent: AnesthesiaAssessmentAgent = Depends(get_agent),
+    session: Optional[SmartSession] = Depends(current_smart),
+) -> AssessmentResult:
+    _check_smart_patient(session, req.patient_id)
+    if session and req.write_back:
+        raise HTTPException(status_code=403, detail="SMART 授權為唯讀，不能寫回 FHIR")
     try:
         return await agent.run(req)
     except FhirError as e:
@@ -108,3 +154,88 @@ async def openapi_for_dify(request: Request, settings: Settings = Depends(get_se
     )
     schema["servers"] = [{"url": settings.public_base_url or str(request.base_url).rstrip("/")}]
     return schema
+
+
+# --------------------------------------------------------------------------
+# SMART App Launch
+# --------------------------------------------------------------------------
+def _smart_error_page(message: str, status: int = 400) -> HTMLResponse:
+    return HTMLResponse(
+        f"""<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMART 啟動失敗</title>
+<body style="font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;line-height:1.6">
+<h1 style="font-size:1.2rem">SMART 啟動失敗</h1><p>{escape(message)}</p>
+<p><a href="/ui/">回到麻醉前評估</a></p></body></html>""",
+        status_code=status,
+    )
+
+
+@app.get("/smart/launch", include_in_schema=False)
+async def smart_launch(
+    request: Request,
+    iss: Optional[str] = None,
+    launch: Optional[str] = None,
+    settings: Settings = Depends(get_settings),
+    smart: SmartManager = Depends(get_smart),
+) -> Response:
+    """EHR launch（帶 iss 與 launch）或 standalone launch（只帶 iss，或都不帶則用 FHIR_BASE_URL）。"""
+    redirect_uri = settings.smart_redirect_uri or str(request.url_for("smart_callback"))
+    try:
+        url = await smart.authorize_url(
+            iss or settings.fhir_base_url,
+            redirect_uri,
+            settings.smart_client_id,
+            settings.smart_scopes or DEFAULT_SCOPES,
+            launch,
+        )
+    except SmartError as e:
+        return _smart_error_page(str(e), 502)
+    return RedirectResponse(url, status_code=302)
+
+
+@app.get("/smart/callback", include_in_schema=False, name="smart_callback")
+async def smart_callback(
+    request: Request,
+    code: Optional[str] = None,
+    state: Optional[str] = None,
+    error: Optional[str] = None,
+    error_description: Optional[str] = None,
+    settings: Settings = Depends(get_settings),
+    smart: SmartManager = Depends(get_smart),
+) -> Response:
+    if error:
+        return _smart_error_page(f"授權未完成：{error_description or error}")
+    if not code or not state:
+        return _smart_error_page("缺少授權碼，請從 EHR 重新啟動")
+    try:
+        sid = await smart.complete(code, state, settings.smart_client_id)
+    except SmartError as e:
+        return _smart_error_page(str(e))
+    session = smart.session(sid)
+    resp = RedirectResponse("/ui/", status_code=302)
+    resp.set_cookie(
+        COOKIE_NAME,
+        sid,
+        max_age=max(int(session.expires_at - time.time()), 0) if session else None,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+    )
+    return resp
+
+
+@app.get("/smart/context", include_in_schema=False)
+async def smart_context(session: Optional[SmartSession] = Depends(current_smart)) -> dict:
+    """給網頁介面判斷是否由 SMART 啟動（不回傳權杖）。"""
+    if not session:
+        return {"active": False}
+    return {"active": True, "patient_id": session.patient_id, "fhir_base_url": session.iss, "scope": session.scope}
+
+
+@app.post("/smart/logout", include_in_schema=False)
+async def smart_logout(request: Request, smart: SmartManager = Depends(get_smart)) -> Response:
+    smart.end(request.cookies.get(COOKIE_NAME))
+    resp = Response(status_code=204)
+    resp.delete_cookie(COOKIE_NAME)
+    return resp

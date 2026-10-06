@@ -250,6 +250,7 @@ td.result { white-space: nowrap; }
       <input class="input mono" id="pid" name="pid" value="anesthesia-demo-1" autocomplete="off" required>
       <button class="btn primary" id="runBtn" type="submit">執行評估</button>
       <button class="btn" id="demoBtn" type="button">載入示範</button>
+      <button class="btn" id="smartEndBtn" type="button" hidden>結束 SMART 授權</button>
     </form>
   </header>
 
@@ -593,8 +594,9 @@ td.result { white-space: nowrap; }
     $("status").textContent = text;
     $("status").className = "status-line" + (kind ? " " + kind : "");
   }
+  let smart = null;  // SMART 工作階段（由 EHR 啟動時）
   function setMode(live) {
-    $("mode").textContent = live ? "即時 · FHIR" : "示範資料";
+    $("mode").textContent = !live ? "示範資料" : smart ? "SMART · 已授權" : "即時 · FHIR";
     $("mode").classList.toggle("live", live);
   }
 
@@ -613,10 +615,11 @@ td.result { white-space: nowrap; }
     document.body.classList.add("loading");
     setStatus("正在讀取 FHIR 資料並計算…");
     try {
-      const res = await fetch(`${API_BASE}assessments`, { method: "POST", headers, body: JSON.stringify(req) });
+      const res = await fetch(`${API_BASE}assessments`, { method: "POST", headers, body: JSON.stringify(req), credentials: "same-origin" });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         const msg = res.status === 401 ? "API 金鑰錯誤或未填，請到「手術與問卷」分頁的連線欄位填寫。"
+          : res.status === 403 && typeof body.detail === "string" ? body.detail
           : res.status === 404 && typeof body.detail === "string" && body.detail.includes("Patient/")
             ? `找不到病人 ${req.patient_id}，請確認 ID。`
           : res.status === 404 ? "找不到評估服務（API 路徑錯誤）。請確認是從評估服務的網址開啟這個頁面。"
@@ -661,6 +664,32 @@ td.result { white-space: nowrap; }
   }
   $("demoBtn").addEventListener("click", loadDemo);
   loadDemo();
+
+  // 由 EHR 以 SMART 啟動時：帶入授權的病人並直接評估
+  async function initSmart() {
+    if (window.ANESTHESIA_PREVIEW) return;
+    try {
+      const res = await fetch(`${API_BASE}smart/context`, { credentials: "same-origin" });
+      const ctx = res.ok ? await res.json() : null;
+      if (!ctx || !ctx.active) return;
+      smart = ctx;
+      $("pid").value = ctx.patient_id;
+      $("pid").readOnly = true;
+      $("pid").title = "SMART 授權只限這位病人";
+      $("smartEndBtn").hidden = false;
+      setStatus(`已由 SMART 啟動，授權來源：${ctx.fhir_base_url}`);
+      $("runForm").requestSubmit();
+    } catch (_) { /* 服務未提供 SMART 時維持一般模式 */ }
+  }
+  $("smartEndBtn").addEventListener("click", async () => {
+    try { await fetch(`${API_BASE}smart/logout`, { method: "POST", credentials: "same-origin" }); } catch (_) {}
+    smart = null;
+    $("pid").readOnly = false; $("pid").title = "";
+    $("smartEndBtn").hidden = true;
+    loadDemo();
+    setStatus("已結束 SMART 授權。");
+  });
+  initSmart();
 })();
 </script>
 

@@ -72,6 +72,31 @@ docker build -t fhir-anesthesia-agent .
 docker run --env-file .env -p 8000:8000 fhir-anesthesia-agent
 ```
 
+## SMART on FHIR 啟動
+
+本服務實作 [SMART App Launch](https://hl7.org/fhir/smart-app-launch/)，可從任何支援 SMART 的 EHR 開啟，自動帶入當下的病人並完成評估。
+
+**用 SMART Health IT 啟動器試用（免帳號、免醫院權限）：**
+
+1. 啟動服務（雙擊 `start.bat` 或 `uvicorn app:app --port 8000`）。
+2. 開啟 <https://launch.smarthealthit.org>，Launch Type 選 **Provider EHR Launch**，FHIR Version 選 **R4**，在 Patient(s) 選一位病人。
+3. App's Launch URL 填 `http://localhost:8000/smart/launch`，按 **Launch**。
+4. 介面右上角顯示「SMART · 已授權」，病人自動帶入並完成評估。
+
+**流程與安全設計：**
+
+| 項目 | 做法 |
+|---|---|
+| 啟動方式 | EHR launch（`/smart/launch?iss=…&launch=…`）與 standalone launch（`/smart/launch?iss=…`，由授權伺服器選病人） |
+| 授權 | OAuth2 authorization code + PKCE（S256），公開用戶端，不需保存密鑰 |
+| 端點探索 | `.well-known/smart-configuration`，找不到時改讀 CapabilityStatement 的 oauth-uris |
+| 權限 | 只申請唯讀、限定病人的資源：Patient、Condition、MedicationRequest、MedicationStatement、Medication、AllergyIntolerance、Observation |
+| 權杖保存 | 只存在伺服器端；瀏覽器只拿到 HttpOnly 的隨機工作階段 cookie，`/smart/context` 也不回傳權杖 |
+| 病人限定 | SMART 工作階段只能評估啟動時的病人，其他病人 ID 一律 403；SMART 模式不允許寫回 FHIR |
+| 其他保護 | `state` 只能使用一次且 10 分鐘內有效；權杖到期即失效 |
+
+限制：工作階段存在單一程序的記憶體，適合展示與開發；多程序或正式部署需改用共用的工作階段儲存，並向院方註冊用戶端與回呼網址。
+
 ## 建立測試病人
 
 公開測試站（`hapi.fhir.org`）會定期清除資料，之前上傳的測試病人可能消失。執行以下指令可建立或還原一位示範病人：
