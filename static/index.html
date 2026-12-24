@@ -108,7 +108,7 @@ button, input, select { font: inherit; color: inherit; }
   .workspace[data-show="summary"] #taskPanel,
   .workspace[data-show="task"] #summaryPanel { display: none; }
   .runbar { margin-left: 0; width: 100%; }
-  .runbar input#pid { flex: 1; min-width: 0; }
+  .runbar input#pid, .runbar select#example { flex: 1 1 60%; min-width: 0; }
 }
 
 /* ---------- controls ---------- */
@@ -230,6 +230,10 @@ td.result { white-space: nowrap; }
 
 .summary-text { white-space: pre-wrap; font-size: 13px; line-height: 1.7; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); margin: 0; max-height: 60vh; overflow: auto; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.guide { padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent); }
+.guide h2 { color: var(--accent-fg); }
+.guide ol { margin: 0; padding-left: 20px; }
+.guide li { margin: 4px 0; }
 .status-line { font-size: 12px; min-height: 18px; }
 .status-line.err { color: var(--risk-high); }
 .status-line.ok { color: var(--risk-low); }
@@ -245,12 +249,13 @@ td.result { white-space: nowrap; }
 <div class="shell">
   <header class="topbar">
     <div class="brand">麻醉前評估 <small>FHIR R4</small></div>
-    <span class="mode" id="mode">示範資料</span>
+    <span class="mode" id="mode">範例病人</span>
     <form class="runbar" id="runForm" novalidate>
-      <label for="pid">病人 ID</label>
-      <input class="input mono" id="pid" name="pid" value="anesthesia-demo-1" autocomplete="off" required>
+      <label for="example">範例病人</label>
+      <select class="input" id="example"><option value="">（不使用）</option></select>
+      <label for="pid">或病人 ID</label>
+      <input class="input mono" id="pid" name="pid" placeholder="例如 anesthesia-demo-1" autocomplete="off">
       <button class="btn primary" id="runBtn" type="submit">執行評估</button>
-      <button class="btn" id="demoBtn" type="button">載入示範</button>
       <button class="btn" id="smartEndBtn" type="button" hidden>結束 SMART 授權</button>
     </form>
   </header>
@@ -268,6 +273,10 @@ td.result { white-space: nowrap; }
     <!-- 左：臨床摘要（安全資訊固定在這裡） -->
     <div class="panel" id="summaryPanel">
       <p class="status-line" id="status" role="status"></p>
+      <section class="guide" id="guide" aria-labelledby="hGuide" hidden>
+        <h2 id="hGuide"></h2>
+        <ol id="guideList"></ol>
+      </section>
       <section aria-labelledby="hAsa">
         <h2 id="hAsa">ASA 最低等級（依紀錄推得，待醫師判定）</h2>
         <div class="asa" id="asa"></div>
@@ -403,7 +412,6 @@ td.result { white-space: nowrap; }
   </main>
 </div>
 
-<script type="application/json" id="demoData">{"patient":{"patient_id":"4202","name":"Arunoday Saikia","gender":"male","birth_date":"1964-03-15","age":62,"reference_date":"2026-10-01","conditions":[{"text":"kidney biopsy (membranous nephropathy) - 2 years ago","categories":[],"possible_categories":[],"unconfirmed":false,"clinical_status":"resolved","active":false,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4205"},{"text":"laparoscopic cholecystectomy - 5 years ago","categories":[],"possible_categories":[],"unconfirmed":false,"clinical_status":"resolved","active":false,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4207"},{"text":"diabetic nephropathy stage 3a","categories":["chronic_kidney_disease","diabetes"],"possible_categories":[],"unconfirmed":false,"clinical_status":"active","active":true,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4208"},{"text":"membranous nephropathy","categories":["chronic_kidney_disease"],"possible_categories":[],"unconfirmed":false,"clinical_status":"active","active":true,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4210"}],"unclassified_conditions":[],"unconfirmed_conditions":[],"other_findings":[],"medications":[{"name":"Lisinopril 10 MG","categories":["ace_inhibitor_arb"],"topical":false,"status":"active","source":"MedicationRequest/100441","sources":["MedicationRequest/100441","MedicationRequest/100456"]},{"name":"empagliflozin 10mg daily","categories":["sglt2_inhibitor"],"topical":false,"status":"active","source":"MedicationStatement/4212","sources":["MedicationStatement/4212"]},{"name":"losartan 50mg daily","categories":["ace_inhibitor_arb"],"topical":false,"status":"active","source":"MedicationStatement/4214","sources":["MedicationStatement/4214"]},{"name":"torsemide 10mg daily","categories":["diuretic"],"topical":false,"status":"active","source":"MedicationStatement/4216","sources":["MedicationStatement/4216"]}],"allergies":[],"allergy_status":"no_record","data_gaps":[],"measurements":{},"smoking_status":"unknown"},"surgery":{"procedure":"腹腔鏡大腸切除","scheduled_date":"2026-10-01","high_risk_surgery":true,"emergency":false,"anesthesia_type":"general","postoperative_opioids":true},"asa":{"suggested_class":3,"emergency":false,"label":"至少 ASA III","reasons":["ASA III：糖尿病合併腎臟疾病（標的器官損傷）","ASA II：糖尿病","ASA II：腎臟疾病（慢性腎病/腎病變）"],"needs_review":false,"confirmed":false},"scores":[{"name":"RCRI","score":1,"max_possible_score":2,"max_score":6,"unknown_items":1,"no_record_items":4,"risk_category":"中","estimated_risk":"術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%","probability":null,"items":[{"label":"高風險手術（腹腔/胸腔/鼠蹊上血管）","met":true,"source":"request","evidence":"腹腔鏡大腸切除"},{"label":"缺血性心臟病","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"心衰竭病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"腦血管疾病病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"使用胰島素治療","met":false,"source":"no_record","evidence":"FHIR 無胰島素用藥紀錄，暫視為陰性"},{"label":"術前 Creatinine > 2.0 mg/dL","met":null,"source":"missing","evidence":"FHIR 無資料"}],"note":"1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認","reference":"Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017"},{"name":"STOP-BANG","score":4,"max_possible_score":8,"max_score":8,"unknown_items":4,"no_record_items":0,"risk_category":"中～高","estimated_risk":null,"probability":null,"items":[{"label":"S 大聲打鼾","met":true,"source":"questionnaire","evidence":null},{"label":"T 白天疲倦","met":null,"source":"missing","evidence":"未提供"},{"label":"O 被觀察到呼吸中止","met":null,"source":"missing","evidence":"未提供"},{"label":"P 高血壓（或接受治療）","met":null,"source":"missing","evidence":"無高血壓診斷，但使用 Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily（可能為腎臟/心臟保護），請確認"},{"label":"B BMI > 35","met":null,"source":"missing","evidence":"FHIR 無資料"},{"label":"A 年齡 > 50","met":true,"source":"fhir","evidence":"62 歲"},{"label":"N 頸圍 > 40 cm","met":true,"source":"questionnaire","evidence":"42 cm"},{"label":"G 男性","met":true,"source":"fhir","evidence":"male"}],"note":"4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示","reference":"Chung F, Anesthesiology 2008; Chest 2016"},{"name":"Apfel PONV","score":1,"max_possible_score":3,"max_score":4,"unknown_items":2,"no_record_items":0,"risk_category":"低～高","estimated_risk":"術後噁心嘔吐機率約 21.0%–61.0%","probability":null,"items":[{"label":"女性","met":false,"source":"fhir","evidence":"male"},{"label":"不吸菸","met":null,"source":"missing","evidence":"FHIR 無吸菸狀態"},{"label":"PONV 或暈動症病史","met":null,"source":"missing","evidence":"問卷未填"},{"label":"術後使用鴉片類藥物","met":true,"source":"request","evidence":null}],"note":"2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","reference":"Apfel CC, Anesthesiology 1999"}],"airway":["Mallampati 2 級（問卷），未達困難插管警示門檻","FHIR 與問卷中沒有困難氣道危險因子的紀錄，不代表氣道正常；須實際評估張口度、頸部活動度等"],"alerts":[{"severity":"high","category":"藥物交互作用","message":"同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能"},{"severity":"moderate","category":"過敏","message":"FHIR 沒有過敏紀錄，這不代表沒有過敏，請直接詢問病人"},{"severity":"moderate","category":"資料缺漏","message":"查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無 Hb 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"查無 血小板 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無血壓或 SpO2 紀錄"},{"severity":"info","category":"資料缺漏","message":"查無身高/體重，無法計算 BMI"}],"medication_advice":[{"medication":"empagliflozin 10mg daily","category":"sglt2_inhibitor","advice":"SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；複方製劑同樣適用"},{"medication":"Lisinopril 10 MG、losartan 50mg daily","category":"ace_inhibitor_arb","advice":"ACEI/ARB 術前是否停用，現有證據不一致，請依院內規範與病人狀況決定；續用時留意誘導後低血壓"},{"medication":"torsemide 10mg daily","category":"diuretic","advice":"利尿劑手術當日早晨通常停用，注意電解質"}],"fasting_instructions":["清流質（水、無渣果汁、黑咖啡/茶）：術前 2 小時前可飲用","母乳：術前 4 小時","配方奶、非人乳、輕食：術前 6 小時","油炸、高脂或肉類餐點：術前 8 小時","糖尿病病人可能有胃輕癱，注意吸入風險；禁食期間監測血糖"],"summary":"【研究原型，不可用於真實病人照護】\n【病人】Arunoday Saikia（男，62 歲）\n【手術】腹腔鏡大腸切除，2026-10-01\n【相關病史】腎臟疾病（慢性腎病/腎病變）、糖尿病\n【ASA】至少 ASA III（依紀錄推得的最低等級，實際可能更高，待醫師判定）\n【RCRI】1–2/6 分，風險 中，術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%\n【STOP-BANG】4–8/8 分，風險 中～高\n【Apfel PONV】1–3/4 分，風險 低～高，術後噁心嘔吐機率約 21.0%–61.0%\n【重要警示】同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能\n【注意事項】FHIR 沒有過敏紀錄，這不代表沒有過敏，請直接詢問病人；查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗\n【氣道】Mallampati 2 級（問卷），未達困難插管警示門檻；FHIR 與問卷中沒有困難氣道危險因子的紀錄，不代表氣道正常；須實際評估張口度、頸部活動度等\n【用藥調整】empagliflozin 10mg daily：SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；複方製劑同樣適用；Lisinopril 10 MG、losartan 50mg daily：ACEI/ARB 術前是否停用，現有證據不一致，請依院內規範與病人狀況決定；續用時留意誘導後低血壓；torsemide 10mg daily：利尿劑手術當日早晨通常停用，注意電解質\n【資料限制】查無 Hb 檢驗結果；查無 血小板 檢驗結果；糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗；查無血壓或 SpO2 紀錄；查無身高/體重，無法計算 BMI；RCRI：1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認；STOP-BANG：4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示；Apfel PONV：2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","narrative":null,"write_back":null,"provenance":{"assessment_id":"975424c5-6928-4ce0-b5f5-e73ec2a2bb01","generated_at":"2026-12-24T08:55:13.305182Z","rules_version":"2.0.0","method":"規則式程式（非生成式 AI）"},"disclaimer":"研究原型，未經臨床驗證，不可用於真實病人照護。本評估由規則式程式依 FHIR 紀錄自動產生，可能遺漏或誤判；ASA 分級與所有建議須由麻醉科醫師親自確認，不能取代臨床判斷。"}</script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -644,30 +652,40 @@ td.result { white-space: nowrap; }
     $("status").textContent = text;
     $("status").className = "status-line" + (kind ? " " + kind : "");
   }
-  let smart = null;  // SMART 工作階段（由 EHR 啟動時）
-  function setMode(live) {
-    $("mode").textContent = !live ? "示範資料" : smart ? "SMART · 已授權" : "即時 · FHIR";
+  let smart = null;      // SMART 工作階段（由 EHR 啟動時）
+  let examples = [];     // 內建的虛構範例病人
+  let runNumber = 0;     // 只採用最後一次評估的結果，避免較慢的舊回應蓋掉新病人
+  const currentExample = () => examples.find((e) => e.id === $("example").value) || null;
+  function setMode(text, live = false) {
+    $("mode").textContent = text;
     $("mode").classList.toggle("live", live);
+  }
+  function showGuide(example) {
+    $("guide").hidden = !example;
+    $("hGuide").textContent = example ? `看什麼：${example.title}` : "";
+    $("guideList").innerHTML = example ? example.look_for.map((x) => `<li>${esc(x)}</li>`).join("") : "";
   }
 
   async function run(ev) {
-    ev.preventDefault();
+    if (ev) ev.preventDefault();
+    const example = currentExample();
     const req = buildRequest();
-    if (window.ANESTHESIA_PREVIEW) {
-      setStatus("這是介面預覽，只能看示範資料。要評估真實病人，請在本機啟動服務後開 http://localhost:8000/。", "err");
-      return;
-    }
-    if (!req.patient_id) { setStatus("請輸入病人 ID。", "err"); $("pid").focus(); return; }
+    if (!example && !req.patient_id) { setStatus("請選一位範例病人，或輸入病人 ID。", "err"); return; }
     const headers = { "Content-Type": "application/json" };
     const key = $("apikey").value.trim();
-    if (key) headers.Authorization = `Bearer ${key}`;
+    if (key && !example) headers.Authorization = `Bearer ${key}`;
+    const [path, payload] = example
+      ? [`examples/${encodeURIComponent(example.id)}/assessments`, { surgery: req.surgery, questionnaire: req.questionnaire }]
+      : ["assessments", req];
+    const mine = ++runNumber;
     $("runBtn").disabled = true; $("runBtn").textContent = "評估中…";
     document.body.classList.add("loading");
-    clearResult(); setMode(false); $("mode").textContent = "讀取中";
-    setStatus("正在讀取 FHIR 資料並計算…");
+    clearResult(); showGuide(example); setMode("讀取中");
+    setStatus(example ? "正在評估範例病人…" : "正在讀取 FHIR 資料並計算…");
     try {
-      const res = await fetch(`${API_BASE}assessments`, { method: "POST", headers, body: JSON.stringify(req), credentials: "same-origin" });
+      const res = await fetch(API_BASE + path, { method: "POST", headers, body: JSON.stringify(payload), credentials: "same-origin" });
       const body = await res.json().catch(() => ({}));
+      if (mine !== runNumber) return;
       if (!res.ok) {
         const msg = res.status === 401 ? "API 金鑰錯誤或未填，請到「手術與問卷」分頁的連線欄位填寫。"
           : res.status === 403 && typeof body.detail === "string" ? body.detail
@@ -678,21 +696,65 @@ td.result { white-space: nowrap; }
           : (typeof body.detail === "string" ? body.detail : `評估失敗（HTTP ${res.status}）`);
         throw new Error(msg);
       }
-      render(body); setMode(true);
-      setStatus(`已完成 ${new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })}`, "ok");
+      render(body);
+      if (example) {
+        setMode("範例病人");
+        setStatus("虛構的範例病人，不需要網路。可以到「手術與問卷」改答案，再按「執行評估」看結果怎麼變。");
+      } else {
+        setMode(smart ? "SMART · 已授權" : "即時 · FHIR", true);
+        setStatus(`已完成 ${new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })}`, "ok");
+      }
     } catch (e) {
+      if (mine !== runNumber) return;
       const msg = e instanceof TypeError ? "無法連線評估服務。請確認服務已啟動。" : e.message;
-      clearResult(); $("mode").textContent = "沒有結果";
+      clearResult(); setMode("沒有結果");
       setStatus(msg, "err");
     } finally {
-      $("runBtn").disabled = false; $("runBtn").textContent = "執行評估";
-      document.body.classList.remove("loading");
+      if (mine === runNumber) {
+        $("runBtn").disabled = false; $("runBtn").textContent = "執行評估";
+        document.body.classList.remove("loading");
+      }
     }
   }
-  // 問卷答案屬於特定病人：換 ID 就清掉
+
+  // ---------- 選擇病人 ----------
+  // 手術與問卷的答案屬於特定病人：換病人就清掉
   const resetAnswers = () => { const key = $("apikey").value; $("caseForm").reset(); $("apikey").value = key; };
-  resetAnswers();
-  $("pid").addEventListener("input", resetAnswers);
+  const setTri = (key, value) => {
+    const v = value === true ? "yes" : value === false ? "no" : "";
+    document.querySelector(`input[name="q_${key}"][value="${v}"]`).checked = true;
+  };
+  function fillAnswers({ surgery, questionnaire }) {
+    resetAnswers();
+    $("procedure").value = surgery.procedure || "";
+    $("sdate").value = surgery.scheduled_date || "";
+    $("atype").value = surgery.anesthesia_type;
+    $("emergency").checked = surgery.emergency;
+    SURGERY_QUESTIONS.forEach(([k]) => setTri(k, surgery[k]));
+    QUESTIONS.forEach(([k]) => setTri(k, questionnaire[k]));
+    $("neck").value = questionnaire.neck_circumference_cm ?? "";
+    $("mallampati").value = questionnaire.mallampati ?? "";
+  }
+  function blank(message) {
+    runNumber += 1;  // 放棄進行中的評估
+    $("runBtn").disabled = false; $("runBtn").textContent = "執行評估";
+    document.body.classList.remove("loading");
+    clearResult(); showGuide(null); setMode("沒有結果"); setStatus(message);
+  }
+  function selectExample(id) {
+    $("example").value = id;
+    $("pid").value = "";
+    const example = currentExample();
+    if (!example) { resetAnswers(); blank("請選一位範例病人，或輸入病人 ID。"); return; }
+    fillAnswers(example);
+    run();
+  }
+  $("example").addEventListener("change", () => selectExample($("example").value));
+  $("pid").addEventListener("input", () => {
+    $("example").value = "";
+    resetAnswers();
+    blank("按「執行評估」讀取這位病人的資料。");
+  });
   $("runForm").addEventListener("submit", run);
   $("caseForm").addEventListener("submit", run);
 
@@ -712,40 +774,42 @@ td.result { white-space: nowrap; }
     setTimeout(() => ($("copyBtn").textContent = "複製摘要"), 2000);
   });
 
-  // 示範資料
-  const demo = JSON.parse($("demoData").textContent);
-  function loadDemo() {
-    render(demo); setMode(false);
-    setStatus("顯示示範資料：HAPI 公開測試站病人 4202（合成資料）。輸入病人 ID 後按「執行評估」取得即時結果；測試病人可用 python -m anesthesia_agent.seed 建立。");
-  }
-  $("demoBtn").addEventListener("click", loadDemo);
-  loadDemo();
-
+  // ---------- 啟動 ----------
+  const getJson = async (path) => {
+    const res = await fetch(API_BASE + path, { credentials: "same-origin" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  };
   // 由 EHR 以 SMART 啟動時：帶入授權的病人並直接評估
-  async function initSmart() {
-    if (window.ANESTHESIA_PREVIEW) return;
-    try {
-      const res = await fetch(`${API_BASE}smart/context`, { credentials: "same-origin" });
-      const ctx = res.ok ? await res.json() : null;
-      if (!ctx || !ctx.active) return;
-      smart = ctx;
-      $("pid").value = ctx.patient_id;
-      $("pid").readOnly = true;
-      $("pid").title = "SMART 授權只限這位病人";
-      $("smartEndBtn").hidden = false;
-      setStatus(`已由 SMART 啟動，授權來源：${ctx.fhir_base_url}`);
-      $("runForm").requestSubmit();
-    } catch (_) { /* 服務未提供 SMART 時維持一般模式 */ }
+  function startSmart(ctx) {
+    smart = ctx;
+    $("example").value = ""; $("example").disabled = true;
+    $("pid").value = ctx.patient_id;
+    $("pid").readOnly = true;
+    $("pid").title = "SMART 授權只限這位病人";
+    $("smartEndBtn").hidden = false;
+    resetAnswers();
+    run();
   }
   $("smartEndBtn").addEventListener("click", async () => {
     try { await fetch(`${API_BASE}smart/logout`, { method: "POST", credentials: "same-origin" }); } catch (_) {}
     smart = null;
     $("pid").readOnly = false; $("pid").title = "";
+    $("example").disabled = false;
     $("smartEndBtn").hidden = true;
-    loadDemo();
+    selectExample("");
     setStatus("已結束 SMART 授權。");
   });
-  initSmart();
+  (async () => {
+    clearResult(); setMode("沒有結果"); resetAnswers();
+    try {
+      examples = await getJson("examples");
+      $("example").insertAdjacentHTML("beforeend", examples.map((e, i) => `<option value="${esc(e.id)}">${i + 1}. ${esc(e.title)}</option>`).join(""));
+    } catch (_) { setStatus("無法連線評估服務。請確認服務已啟動。", "err"); return; }
+    const ctx = await getJson("smart/context").catch(() => null);
+    if (ctx && ctx.active) startSmart(ctx);
+    else if (examples.length) selectExample(examples[0].id);
+  })();
 })();
 </script>
 

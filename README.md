@@ -128,7 +128,7 @@ python -m anesthesia_agent.seed
 - **左側評估摘要**：ASA 最低等級與理由、需要處理的警示、三個風險分數。分數以格子呈現：實心＝已確認，斜線＝資料不足、可能為陽性。
 - **右側明細**：評分明細（每一項標示來源：FHIR／無紀錄／問卷／手術資料／缺資料）、用藥與禁食時間軸、病史與資料限制、手術與問卷輸入、可複製的摘要文字。
 - 手機（寬度小於 768px）改為單一面板，用上方切換列切換摘要與明細；支援深色模式。
-- 內建 HAPI 測試病人 4202 的示範資料，未連線時也能看到完整畫面。
+- 內建六位虛構的範例病人（`anesthesia_agent/examples.py`），從上方選單選擇，不需要網路。每位附上「看什麼」的說明，也可以修改手術與問卷答案，觀察結果怎麼變。範例走和真實病人相同的評估流程。
 - 網頁不會寫回 FHIR，也不使用生成式 AI。若服務設定了 `AGENT_API_KEY`，在「手術與問卷」分頁的連線欄位填入，金鑰只保存在該瀏覽器分頁。
 - 評估失敗或更換病人時會清空畫面與問卷，避免看錯病人。
 
@@ -141,6 +141,8 @@ python -m anesthesia_agent.seed
 | `GET` | `/health` | 健康檢查 |
 | `GET` | `/patients/{patient_id}/snapshot` | 病人麻醉相關資料摘要 |
 | `POST` | `/assessments` | 執行完整評估 |
+| `GET` | `/examples` | 列出內建的虛構範例病人 |
+| `POST` | `/examples/{id}/assessments` | 評估範例病人；不連 FHIR，不需 API 金鑰 |
 | `GET` | `/openapi-dify.json` | 給 Dify 自訂工具匯入的 OpenAPI schema |
 
 `POST /assessments` 範例：
@@ -236,6 +238,7 @@ anesthesia_agent/
   scoring.py                   ASA / RCRI / STOP-BANG / Apfel / 警示 / 用藥 / 禁食
   narrative.py                 固定格式的中文摘要（規則式）
   genai.py                     生成式 AI 敘述：資料最小化、指令過濾、輸出檢查
+  examples.py                  內建的虛構範例病人
   audit.py                     使用軌跡與連線紀錄遮蔽
   fhir_writer.py               寫回用 transaction Bundle
   models.py                    Pydantic 模型

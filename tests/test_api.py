@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -62,11 +63,9 @@ def test_web_ui_served(client):
     page = c.get("/ui/")
     assert page.status_code == 200
     assert "麻醉前評估" in page.text
-    # 內建示範資料可被解析，且欄位與 API 回應一致
-    import json, re
-    demo = json.loads(re.search(r'<script type="application/json" id="demoData">(.*?)</script>', page.text, re.S).group(1))
-    from anesthesia_agent.models import AssessmentResult
-    assert AssessmentResult.model_validate(demo).asa.suggested_class == 3
+    # 頁面不內嵌任何病人資料，也不連外部網站
+    assert "demoData" not in page.text
+    assert not re.search(r"""(src|href)=["']https?://""", page.text)
 
 
 def test_web_ui_does_not_change_api_auth(client):

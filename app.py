@@ -9,16 +9,23 @@ from pathlib import Path
 from html import escape
 from typing import Callable, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from anesthesia_agent import audit
-from anesthesia_agent.agent import AnesthesiaAssessmentAgent
+from anesthesia_agent.agent import AnesthesiaAssessmentAgent, assess_snapshot
 from anesthesia_agent.config import Settings
+from anesthesia_agent.examples import EXAMPLES, example_request, example_snapshot
 from anesthesia_agent.fhir_client import FhirError
-from anesthesia_agent.models import AssessmentRequest, AssessmentResult, PatientSnapshot
+from anesthesia_agent.models import (
+    AssessmentRequest,
+    AssessmentResult,
+    PatientSnapshot,
+    Questionnaire,
+    SurgeryInfo,
+)
 from anesthesia_agent.smart import (
     COOKIE_NAME,
     DEFAULT_SCOPES,
@@ -153,6 +160,32 @@ async def assess(
         return await agent.run(req)
     except FhirError as e:
         raise _fhir_http_error(e)
+
+
+# 範例病人全部是虛構資料，不連 FHIR，也不需要 API 金鑰
+@app.get("/examples", tags=["examples"], summary="列出內建的虛構範例病人")
+async def list_examples() -> list[dict]:
+    return [
+        {"id": e.id, "title": e.title, "look_for": e.look_for, "surgery": e.surgery, "questionnaire": e.questionnaire}
+        for e in EXAMPLES.values()
+    ]
+
+
+@app.post(
+    "/examples/{example_id}/assessments",
+    response_model=AssessmentResult,
+    tags=["examples"],
+    summary="評估一位範例病人；可改用自訂的手術與問卷答案",
+)
+async def assess_example(
+    example_id: str,
+    surgery: Optional[SurgeryInfo] = Body(None),
+    questionnaire: Optional[Questionnaire] = Body(None),
+) -> AssessmentResult:
+    example = EXAMPLES.get(example_id)
+    if example is None:
+        raise HTTPException(status_code=404, detail="沒有這位範例病人")
+    return assess_snapshot(example_snapshot(example), example_request(example, surgery, questionnaire))
 
 
 @app.get("/openapi-dify.json", include_in_schema=False)
