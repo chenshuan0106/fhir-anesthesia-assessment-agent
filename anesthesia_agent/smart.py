@@ -17,7 +17,7 @@ import secrets
 import time
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -35,10 +35,27 @@ DEFAULT_SCOPES = " ".join([
 PENDING_TTL = 600          # 授權流程需在 10 分鐘內完成
 DEFAULT_TOKEN_TTL = 3600   # 授權伺服器未提供 expires_in 時的預設值
 COOKIE_NAME = "smart_sid"
+STATE_COOKIE = "smart_state"
 
 
 class SmartError(Exception):
     """SMART 流程錯誤，訊息可直接顯示給使用者。"""
+
+
+def _origin(url: str) -> Optional[tuple[str, str, int]]:
+    try:
+        u = urlsplit(url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+            return None
+        return u.scheme, u.hostname.lower(), u.port or (443 if u.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def iss_allowed(iss: str, allowed: tuple[str, ...]) -> bool:
+    """只允許事先登記的 FHIR 伺服器，避免任何人讓本服務連到指定網址。"""
+    origin = _origin(iss)
+    return origin is not None and origin in {_origin(a) for a in allowed}
 
 
 @dataclass
@@ -110,7 +127,8 @@ class SmartManager:
     # ---------------- 啟動 ----------------
     async def authorize_url(
         self, iss: str, redirect_uri: str, client_id: str, scopes: str, launch: Optional[str] = None
-    ) -> str:
+    ) -> tuple[str, str]:
+        """回傳 (授權網址, state)。state 需存進瀏覽器 cookie，回呼時比對。"""
         endpoints = await self.discover(iss)
         self._gc()
         state = secrets.token_urlsafe(24)
@@ -131,7 +149,7 @@ class SmartManager:
         if launch:
             params["launch"] = launch
         sep = "&" if "?" in endpoints.authorize else "?"
-        return f"{endpoints.authorize}{sep}{urlencode(params)}"
+        return f"{endpoints.authorize}{sep}{urlencode(params)}", state
 
     # ---------------- 回呼 ----------------
     async def complete(self, code: str, state: str, client_id: str) -> str:

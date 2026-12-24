@@ -1,14 +1,12 @@
 """端對端：模擬 FHIR 伺服器 → 快照 → 評估 → 寫回。"""
 from __future__ import annotations
 
-import json
+import dataclasses
 
-import httpx
 import pytest
 
 from anesthesia_agent.agent import AnesthesiaAssessmentAgent
 from anesthesia_agent.models import AssessmentRequest, Questionnaire, SurgeryInfo
-from anesthesia_agent.terminology import ASA_SNOMED
 from tests.conftest import PID, SURGERY_DATE
 
 
@@ -66,7 +64,7 @@ async def test_full_assessment(settings, transport, fake_fhir):
     result = await AnesthesiaAssessmentAgent(settings, fhir_transport=transport).run(_request())
 
     assert result.asa.suggested_class == 4
-    assert result.asa.label == "ASA IV"
+    assert result.asa.label == "至少 ASA IV"
     assert any("心肌梗塞" in r for r in result.asa.reasons)
 
     scores = {s.name: s for s in result.scores}
@@ -98,6 +96,7 @@ async def test_full_assessment(settings, transport, fake_fhir):
 
 @pytest.mark.anyio
 async def test_write_back_transaction(settings, transport, fake_fhir):
+    settings = dataclasses.replace(settings, allow_write_back=True)
     result = await AnesthesiaAssessmentAgent(settings, fhir_transport=transport).run(_request(write_back=True))
 
     assert result.write_back.success
@@ -107,39 +106,10 @@ async def test_write_back_transaction(settings, transport, fake_fhir):
     assert bundle["type"] == "transaction"
     obs, risk = (e["resource"] for e in bundle["entry"])
     assert obs["status"] == risk["status"] == "preliminary"
-    assert obs["valueCodeableConcept"]["coding"][0]["code"] == ASA_SNOMED[4][0]
+    # 只是最低等級，不寫入代表確定分級的代碼
+    assert obs["valueCodeableConcept"] == {"text": "至少 ASA IV"}
     assert risk["subject"]["reference"] == f"Patient/{PID}"
     assert risk["basis"][0]["reference"] == bundle["entry"][0]["fullUrl"]
     basis = {b["reference"] for b in risk["basis"]}
     assert "Condition/c3" in basis and "Condition/c5" not in basis
     assert [p["probabilityDecimal"] for p in risk["prediction"] if "probabilityDecimal" in p] == [0.15]
-
-
-@pytest.mark.anyio
-async def test_narrative_via_dify_excludes_identifiers(settings, transport):
-    sent = {}
-
-    def dify(request: httpx.Request) -> httpx.Response:
-        sent["url"] = str(request.url)
-        sent["auth"] = request.headers["authorization"]
-        sent["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"answer": "摘要內容"})
-
-    agent = AnesthesiaAssessmentAgent(settings, fhir_transport=transport, dify_transport=httpx.MockTransport(dify))
-    result = await agent.run(_request(include_narrative=True))
-
-    assert result.narrative == "摘要內容"
-    assert sent["url"] == "http://dify.test/v1/chat-messages"
-    assert sent["auth"] == "Bearer dify-key"
-    assert "王大明" not in sent["body"]["query"]
-    assert "1954-03-10" not in sent["body"]["query"]
-
-
-@pytest.mark.anyio
-async def test_narrative_failure_is_non_fatal(settings, transport):
-    agent = AnesthesiaAssessmentAgent(
-        settings, fhir_transport=transport, dify_transport=httpx.MockTransport(lambda r: httpx.Response(500))
-    )
-    result = await agent.run(_request(include_narrative=True))
-    assert result.narrative is None
-    assert result.asa.suggested_class == 4

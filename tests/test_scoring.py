@@ -6,7 +6,7 @@ from datetime import date
 from anesthesia_agent.extract import normalize, parse_fhir_date
 from anesthesia_agent.models import ConditionItem, Measurement, MedicationItem, PatientSnapshot, Questionnaire, SurgeryInfo
 from anesthesia_agent.scoring import apfel, build_alerts, rcri, stop_bang, suggest_asa
-from anesthesia_agent.terminology import CONDITION_CATEGORIES, MEDICATION_CATEGORIES, match_categories
+from anesthesia_agent.terminology import match_condition, match_medication
 
 REF = date(2026, 10, 1)
 
@@ -25,10 +25,10 @@ def m(v, unit="") -> Measurement:
     return Measurement(value=v, unit=unit)
 
 
-def test_healthy_patient_is_asa_1():
+def test_no_evidence_is_undetermined_not_asa_1():
     asa = suggest_asa(snap(smoking_status="never"), SurgeryInfo())
-    assert asa.suggested_class == 1 and asa.label == "ASA I"
-    assert asa.confirmed is False
+    assert asa.suggested_class is None and asa.label == "ASA 無法判定"
+    assert asa.needs_review and asa.confirmed is False
 
 
 def test_asa_levels_and_emergency():
@@ -40,11 +40,11 @@ def test_asa_levels_and_emergency():
     assert suggest_asa(old_stroke, SurgeryInfo()).suggested_class == 3
     recent = snap(conditions=[cond("cerebrovascular_disease", onset=date(2026, 9, 1))])
     asa = suggest_asa(recent, SurgeryInfo(emergency=True))
-    assert asa.suggested_class == 4 and asa.label == "ASA IV E"
+    assert asa.suggested_class == 4 and asa.label == "至少 ASA IV E"
 
 
 def test_rcri_zero_and_unknown_creatinine():
-    r = rcri(snap(), SurgeryInfo())
+    r = rcri(snap(), SurgeryInfo(high_risk_surgery=False))
     assert r.score == 0 and r.unknown_items == 1 and r.max_possible_score == 1
     assert r.probability is None and "3.9%–6.0%" in r.estimated_risk
     assert r.risk_category == "低～中"
@@ -84,11 +84,11 @@ def test_neuraxial_anticoagulant_warning():
 
 def test_terminology_matching():
     icd = [{"system": "http://hl7.org/fhir/sid/icd-10-cm", "code": "E11.65"}]
-    assert "diabetes" in match_categories(icd, "", CONDITION_CATEGORIES)
-    assert "hypertension" in match_categories([], "原發性高血壓", CONDITION_CATEGORIES)
+    assert "diabetes" in match_condition(icd, "")[0]
+    assert "hypertension" in match_condition([], "原發性高血壓")[0]
     # nystatin 不該被當成 statin
-    assert match_categories([], "Nystatin oral suspension", MEDICATION_CATEGORIES) == set()
-    assert "ace_inhibitor_arb" in match_categories([], "Losartan 50mg", MEDICATION_CATEGORIES)
+    assert match_medication([], "Nystatin oral suspension") == set()
+    assert "ace_inhibitor_arb" in match_medication([], "Losartan 50mg")
 
 
 def test_unit_normalization_and_dates():

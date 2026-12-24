@@ -1,6 +1,7 @@
 """精簡的非同步 FHIR R4 REST client（read / search 分頁 / transaction）。"""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 import httpx
@@ -12,6 +13,16 @@ class FhirError(Exception):
     def __init__(self, message: str, status_code: Optional[int] = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+@dataclass
+class SearchResult:
+    resources: list[dict[str, Any]] = field(default_factory=list)
+    problem: Optional[str] = None  # 讀不到或不完整的原因；None 代表完整
+
+
+# 伺服器不支援或未授權該資源：保留其他資料繼續評估，但必須告知使用者
+UNSUPPORTED_STATUSES = frozenset({400, 403, 404, 405, 406, 410, 422, 501})
 
 
 class FhirClient:
@@ -67,20 +78,40 @@ class FhirClient:
         self._raise_for(r, what)
         return r.json()
 
-    async def search(self, resource_type: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        """搜尋並依 Bundle.link[next] 取回所有頁（上限 max_pages），回傳所有資源（含 _include）。"""
-        resources: list[dict[str, Any]] = []
+    async def search(self, resource_type: str, params: dict[str, Any]) -> SearchResult:
+        """搜尋並依 Bundle.link[next] 取回所有頁（上限 max_pages），包含 _include 的資源。
+
+        伺服器不支援該資源或資料沒取完時不拋出例外，而是在 problem 說明；
+        逾時、連線失敗、權杖失效與伺服器錯誤則視為整體失敗。
+        """
         what = f"搜尋 {resource_type}"
         r = await self._send("GET", resource_type, what, params=params)
-        for _ in range(self.max_pages):
+        if r.status_code == 400 and "_include" in params:
+            r = await self._send("GET", resource_type, what, params={k: v for k, v in params.items() if k != "_include"})
+        if r.status_code in UNSUPPORTED_STATUSES:
+            return SearchResult(problem=f"伺服器不支援或未授權（HTTP {r.status_code}）")
+
+        result = SearchResult()
+        for page in range(1, self.max_pages + 1):
             self._raise_for(r, what)
             bundle = r.json()
-            resources.extend(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
+            result.resources.extend(e["resource"] for e in bundle.get("entry", []) if "resource" in e)
             next_url = next((l["url"] for l in bundle.get("link", []) if l.get("relation") == "next"), None)
             if not next_url:
+                return result
+            if page == self.max_pages:
                 break
+            if not self._same_origin(next_url):
+                # 不把存取權杖送到其他主機
+                result.problem = "伺服器的下一頁網址指向其他主機，未繼續讀取"
+                return result
             r = await self._send("GET", next_url, what)
-        return resources
+        result.problem = f"資料超過 {self.max_pages} 頁，只讀到前 {len(result.resources)} 筆"
+        return result
+
+    def _same_origin(self, url: str) -> bool:
+        base, target = httpx.URL(self.base_url), httpx.URL(self.base_url + "/").join(url)
+        return (base.scheme, base.host, base.port) == (target.scheme, target.host, target.port)
 
     async def transaction(self, bundle: dict[str, Any]) -> dict[str, Any]:
         r = await self._send("POST", "", "寫入 transaction Bundle", json=bundle, headers={"Content-Type": FHIR_JSON})
