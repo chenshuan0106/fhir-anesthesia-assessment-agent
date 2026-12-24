@@ -86,6 +86,7 @@ button, input, select { font: inherit; color: inherit; }
 .mode { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted-fg); white-space: nowrap; }
 .mode.live { color: var(--risk-low); border-color: currentColor; }
 
+.notice { margin: 0; padding: 6px 16px; font-size: 12px; font-weight: 600; color: var(--risk-high); background: var(--risk-high-bg); }
 .context {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px;
   padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--card);
@@ -243,7 +244,7 @@ td.result { white-space: nowrap; }
 <body>
 <div class="shell">
   <header class="topbar">
-    <div class="brand">麻醉前評估 <small>FHIR R4 · 臨床決策輔助</small></div>
+    <div class="brand">麻醉前評估 <small>FHIR R4</small></div>
     <span class="mode" id="mode">示範資料</span>
     <form class="runbar" id="runForm" novalidate>
       <label for="pid">病人 ID</label>
@@ -253,6 +254,8 @@ td.result { white-space: nowrap; }
       <button class="btn" id="smartEndBtn" type="button" hidden>結束 SMART 授權</button>
     </form>
   </header>
+
+  <p class="notice" role="note">研究原型，未經臨床驗證，不可用於真實病人照護。系統可能遺漏或誤判，請一律對照原始病歷。</p>
 
   <div class="context" id="context" aria-live="polite"></div>
 
@@ -266,7 +269,7 @@ td.result { white-space: nowrap; }
     <div class="panel" id="summaryPanel">
       <p class="status-line" id="status" role="status"></p>
       <section aria-labelledby="hAsa">
-        <h2 id="hAsa">ASA 身體狀態建議</h2>
+        <h2 id="hAsa">ASA 最低等級（依紀錄推得，待醫師判定）</h2>
         <div class="asa" id="asa"></div>
       </section>
       <section aria-labelledby="hAlerts">
@@ -302,6 +305,10 @@ td.result { white-space: nowrap; }
           <div id="meds"></div>
         </section>
         <section style="margin-top:20px">
+          <h2>全部用藥紀錄</h2>
+          <ul class="list" id="medAll"></ul>
+        </section>
+        <section style="margin-top:20px">
           <h2>禁食時間（距麻醉誘導）</h2>
           <div class="fast">
             <div class="axis" id="axis">
@@ -334,20 +341,25 @@ td.result { white-space: nowrap; }
           <ul class="list" id="allergies"></ul>
         </section>
         <section style="margin-top:20px">
+          <h2>檢驗與生命徵象（採用的數值與出處）</h2>
+          <div id="labs"></div>
+        </section>
+        <section style="margin-top:20px">
           <h2>資料限制</h2>
           <ul class="list" id="limits"></ul>
         </section>
       </div>
 
       <div role="tabpanel" id="t-input" aria-labelledby="tab-input" hidden>
-        <form id="caseForm" novalidate>
+        <form id="caseForm" novalidate autocomplete="off">
           <section>
             <h2>手術</h2>
             <div class="grid2">
-              <label class="field"><span>術式</span><input class="input" id="procedure" value="腹腔鏡大腸切除"></label>
-              <label class="field"><span>手術日期</span><input class="input" id="sdate" type="date" value="2026-10-01"></label>
+              <label class="field"><span>術式</span><input class="input" id="procedure"></label>
+              <label class="field"><span>手術日期</span><input class="input" id="sdate" type="date"></label>
               <label class="field"><span>麻醉方式</span>
                 <select class="input" id="atype">
+                  <option value="unknown">未決定</option>
                   <option value="general">全身麻醉</option>
                   <option value="regional">區域麻醉</option>
                   <option value="neuraxial">脊椎/硬膜外</option>
@@ -355,18 +367,17 @@ td.result { white-space: nowrap; }
                 </select>
               </label>
             </div>
-            <label class="check"><input type="checkbox" id="highrisk" checked> RCRI 高風險手術（腹腔、胸腔、鼠蹊上血管）</label>
+            <div id="surgeryQuestions"></div>
             <label class="check"><input type="checkbox" id="emergency"> 緊急手術</label>
-            <label class="check"><input type="checkbox" id="opioids" checked> 術後預期使用鴉片類止痛</label>
           </section>
           <section style="margin-top:20px">
             <h2>術前問卷（FHIR 通常沒有的資料）</h2>
             <div id="questions"></div>
             <div class="grid2" style="margin-top:12px">
-              <label class="field"><span>頸圍（cm）</span><input class="input num" id="neck" type="number" min="20" max="80" step="0.5" value="42"></label>
+              <label class="field"><span>頸圍（cm）</span><input class="input num" id="neck" type="number" min="20" max="80" step="0.5"></label>
               <label class="field"><span>Mallampati</span>
                 <select class="input" id="mallampati">
-                  <option value="">未評估</option><option>1</option><option selected>2</option><option>3</option><option>4</option>
+                  <option value="">未評估</option><option>1</option><option>2</option><option>3</option><option>4</option>
                 </select>
               </label>
             </div>
@@ -381,7 +392,7 @@ td.result { white-space: nowrap; }
 
       <div role="tabpanel" id="t-text" aria-labelledby="tab-text" hidden>
         <div class="row-actions">
-          <span class="muted" style="font-size:12px">可貼入麻醉前訪視紀錄</span>
+          <span class="muted" style="font-size:12px">研究用途。引用前須由醫事人員核對原始資料</span>
           <button class="btn" type="button" id="copyBtn">複製摘要</button>
         </div>
         <pre class="summary-text" id="summaryText"></pre>
@@ -392,7 +403,7 @@ td.result { white-space: nowrap; }
   </main>
 </div>
 
-<script type="application/json" id="demoData">{"patient":{"patient_id":"4202","name":"Arunoday Saikia","gender":"male","birth_date":"1964-03-15","age":62,"reference_date":"2026-10-01","conditions":[{"text":"kidney biopsy (membranous nephropathy) - 2 years ago","categories":[],"clinical_status":"resolved","active":false,"onset":null,"source":"Condition/4205"},{"text":"laparoscopic cholecystectomy - 5 years ago","categories":[],"clinical_status":"resolved","active":false,"onset":null,"source":"Condition/4207"},{"text":"diabetic nephropathy stage 3a","categories":["chronic_kidney_disease","diabetes"],"clinical_status":"active","active":true,"onset":null,"source":"Condition/4208"},{"text":"membranous nephropathy","categories":["chronic_kidney_disease"],"clinical_status":"active","active":true,"onset":null,"source":"Condition/4210"}],"unclassified_conditions":[],"medications":[{"name":"Lisinopril 10 MG","categories":["ace_inhibitor_arb"],"status":"active","source":"MedicationRequest/100441","sources":["MedicationRequest/100441","MedicationRequest/100456"]},{"name":"empagliflozin 10mg daily","categories":["sglt2_inhibitor"],"status":"active","source":"MedicationStatement/4212","sources":["MedicationStatement/4212"]},{"name":"losartan 50mg daily","categories":["ace_inhibitor_arb"],"status":"active","source":"MedicationStatement/4214","sources":["MedicationStatement/4214"]},{"name":"torsemide 10mg daily","categories":["diuretic"],"status":"active","source":"MedicationStatement/4216","sources":["MedicationStatement/4216"]}],"allergies":[],"measurements":{},"smoking_status":"unknown"},"surgery":{"procedure":"腹腔鏡大腸切除","scheduled_date":"2026-10-01","high_risk_surgery":true,"emergency":false,"anesthesia_type":"general","postoperative_opioids":true},"asa":{"suggested_class":3,"emergency":false,"label":"ASA III","reasons":["ASA III：糖尿病合併腎臟疾病（標的器官損傷）","ASA II：糖尿病","ASA II：腎臟疾病（慢性腎病/腎病變）"],"needs_review":false,"confirmed":false},"scores":[{"name":"RCRI","score":1,"max_possible_score":2,"max_score":6,"unknown_items":1,"no_record_items":4,"risk_category":"中","estimated_risk":"術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%","probability":null,"items":[{"label":"高風險手術（腹腔/胸腔/鼠蹊上血管）","met":true,"source":"request","evidence":"腹腔鏡大腸切除"},{"label":"缺血性心臟病","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"心衰竭病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"腦血管疾病病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"使用胰島素治療","met":false,"source":"no_record","evidence":"FHIR 無胰島素用藥紀錄，暫視為陰性"},{"label":"術前 Creatinine > 2.0 mg/dL","met":null,"source":"missing","evidence":"FHIR 無資料"}],"note":"1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認","reference":"Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017"},{"name":"STOP-BANG","score":4,"max_possible_score":8,"max_score":8,"unknown_items":4,"no_record_items":0,"risk_category":"中～高","estimated_risk":null,"probability":null,"items":[{"label":"S 大聲打鼾","met":true,"source":"questionnaire","evidence":null},{"label":"T 白天疲倦","met":null,"source":"missing","evidence":"未提供"},{"label":"O 被觀察到呼吸中止","met":null,"source":"missing","evidence":"未提供"},{"label":"P 高血壓（或接受治療）","met":null,"source":"missing","evidence":"無高血壓診斷，但使用 Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily（可能為腎臟/心臟保護），請確認"},{"label":"B BMI > 35","met":null,"source":"missing","evidence":"FHIR 無資料"},{"label":"A 年齡 > 50","met":true,"source":"fhir","evidence":"62 歲"},{"label":"N 頸圍 > 40 cm","met":true,"source":"questionnaire","evidence":"42 cm"},{"label":"G 男性","met":true,"source":"fhir","evidence":"male"}],"note":"4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示","reference":"Chung F, Anesthesiology 2008; Chest 2016"},{"name":"Apfel PONV","score":1,"max_possible_score":3,"max_score":4,"unknown_items":2,"no_record_items":0,"risk_category":"低～高","estimated_risk":"術後噁心嘔吐機率約 21.0%–61.0%","probability":null,"items":[{"label":"女性","met":false,"source":"fhir","evidence":"male"},{"label":"不吸菸","met":null,"source":"missing","evidence":"FHIR 無吸菸狀態"},{"label":"PONV 或暈動症病史","met":null,"source":"missing","evidence":"問卷未填"},{"label":"術後使用鴉片類藥物","met":true,"source":"request","evidence":null}],"note":"2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","reference":"Apfel CC, Anesthesiology 1999"}],"airway":["Mallampati 2 級（問卷），未達困難插管警示門檻","未發現困難氣道危險因子（仍須麻醉前實際評估張口度、頸部活動度等）"],"alerts":[{"severity":"high","category":"藥物交互作用","message":"同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能"},{"severity":"moderate","category":"資料缺漏","message":"查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無 Hb 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"查無 血小板 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無身高/體重，無法計算 BMI"}],"medication_advice":[{"medication":"empagliflozin 10mg daily","category":"sglt2_inhibitor","advice":"SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒"},{"medication":"Lisinopril 10 MG、losartan 50mg daily","category":"ace_inhibitor_arb","advice":"ACEI/ARB 可考慮術前 24 小時停用，以減少誘導後低血壓"},{"medication":"torsemide 10mg daily","category":"diuretic","advice":"利尿劑手術當日早晨通常停用，注意電解質"}],"fasting_instructions":["清流質（水、無渣果汁、黑咖啡/茶）：術前 2 小時前可飲用","母乳：術前 4 小時","配方奶、非人乳、輕食：術前 6 小時","油炸、高脂或肉類餐點：術前 8 小時","糖尿病病人可能有胃輕癱，注意吸入風險；禁食期間監測血糖"],"summary":"【病人】Arunoday Saikia（男，62 歲）\n【手術】腹腔鏡大腸切除，2026-10-01\n【相關病史】腎臟疾病（慢性腎病/腎病變）、糖尿病\n【ASA 建議】ASA III（待醫師確認）\n【RCRI】1–2/6 分，風險 中，術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%\n【STOP-BANG】4–8/8 分，風險 中～高\n【Apfel PONV】1–3/4 分，風險 低～高，術後噁心嘔吐機率約 21.0%–61.0%\n【重要警示】同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能\n【注意事項】查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗\n【氣道】Mallampati 2 級（問卷），未達困難插管警示門檻；未發現困難氣道危險因子（仍須麻醉前實際評估張口度、頸部活動度等）\n【用藥調整】empagliflozin 10mg daily：SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；Lisinopril 10 MG、losartan 50mg daily：ACEI/ARB 可考慮術前 24 小時停用，以減少誘導後低血壓；torsemide 10mg daily：利尿劑手術當日早晨通常停用，注意電解質\n【資料限制】查無 Hb 檢驗結果；查無 血小板 檢驗結果；糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗；查無身高/體重，無法計算 BMI；RCRI：1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認；STOP-BANG：4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示；Apfel PONV：2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","narrative":null,"write_back":null,"disclaimer":"本評估由系統依 FHIR 紀錄自動產生，僅供麻醉前訪視參考，ASA 分級與所有建議須由麻醉科醫師親自確認，不能取代臨床判斷。"}</script>
+<script type="application/json" id="demoData">{"patient":{"patient_id":"4202","name":"Arunoday Saikia","gender":"male","birth_date":"1964-03-15","age":62,"reference_date":"2026-10-01","conditions":[{"text":"kidney biopsy (membranous nephropathy) - 2 years ago","categories":[],"possible_categories":[],"unconfirmed":false,"clinical_status":"resolved","active":false,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4205"},{"text":"laparoscopic cholecystectomy - 5 years ago","categories":[],"possible_categories":[],"unconfirmed":false,"clinical_status":"resolved","active":false,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4207"},{"text":"diabetic nephropathy stage 3a","categories":["chronic_kidney_disease","diabetes"],"possible_categories":[],"unconfirmed":false,"clinical_status":"active","active":true,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4208"},{"text":"membranous nephropathy","categories":["chronic_kidney_disease"],"possible_categories":[],"unconfirmed":false,"clinical_status":"active","active":true,"onset":null,"onset_latest":null,"recorded":null,"source":"Condition/4210"}],"unclassified_conditions":[],"unconfirmed_conditions":[],"other_findings":[],"medications":[{"name":"Lisinopril 10 MG","categories":["ace_inhibitor_arb"],"topical":false,"status":"active","source":"MedicationRequest/100441","sources":["MedicationRequest/100441","MedicationRequest/100456"]},{"name":"empagliflozin 10mg daily","categories":["sglt2_inhibitor"],"topical":false,"status":"active","source":"MedicationStatement/4212","sources":["MedicationStatement/4212"]},{"name":"losartan 50mg daily","categories":["ace_inhibitor_arb"],"topical":false,"status":"active","source":"MedicationStatement/4214","sources":["MedicationStatement/4214"]},{"name":"torsemide 10mg daily","categories":["diuretic"],"topical":false,"status":"active","source":"MedicationStatement/4216","sources":["MedicationStatement/4216"]}],"allergies":[],"allergy_status":"no_record","data_gaps":[],"measurements":{},"smoking_status":"unknown"},"surgery":{"procedure":"腹腔鏡大腸切除","scheduled_date":"2026-10-01","high_risk_surgery":true,"emergency":false,"anesthesia_type":"general","postoperative_opioids":true},"asa":{"suggested_class":3,"emergency":false,"label":"至少 ASA III","reasons":["ASA III：糖尿病合併腎臟疾病（標的器官損傷）","ASA II：糖尿病","ASA II：腎臟疾病（慢性腎病/腎病變）"],"needs_review":false,"confirmed":false},"scores":[{"name":"RCRI","score":1,"max_possible_score":2,"max_score":6,"unknown_items":1,"no_record_items":4,"risk_category":"中","estimated_risk":"術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%","probability":null,"items":[{"label":"高風險手術（腹腔/胸腔/鼠蹊上血管）","met":true,"source":"request","evidence":"腹腔鏡大腸切除"},{"label":"缺血性心臟病","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"心衰竭病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"腦血管疾病病史","met":false,"source":"no_record","evidence":"FHIR 無相關紀錄，暫視為陰性"},{"label":"使用胰島素治療","met":false,"source":"no_record","evidence":"FHIR 無胰島素用藥紀錄，暫視為陰性"},{"label":"術前 Creatinine > 2.0 mg/dL","met":null,"source":"missing","evidence":"FHIR 無資料"}],"note":"1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認","reference":"Lee TH, Circulation 1999; Duceppe E, Can J Cardiol 2017"},{"name":"STOP-BANG","score":4,"max_possible_score":8,"max_score":8,"unknown_items":4,"no_record_items":0,"risk_category":"中～高","estimated_risk":null,"probability":null,"items":[{"label":"S 大聲打鼾","met":true,"source":"questionnaire","evidence":null},{"label":"T 白天疲倦","met":null,"source":"missing","evidence":"未提供"},{"label":"O 被觀察到呼吸中止","met":null,"source":"missing","evidence":"未提供"},{"label":"P 高血壓（或接受治療）","met":null,"source":"missing","evidence":"無高血壓診斷，但使用 Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily（可能為腎臟/心臟保護），請確認"},{"label":"B BMI > 35","met":null,"source":"missing","evidence":"FHIR 無資料"},{"label":"A 年齡 > 50","met":true,"source":"fhir","evidence":"62 歲"},{"label":"N 頸圍 > 40 cm","met":true,"source":"questionnaire","evidence":"42 cm"},{"label":"G 男性","met":true,"source":"fhir","evidence":"male"}],"note":"4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示","reference":"Chung F, Anesthesiology 2008; Chest 2016"},{"name":"Apfel PONV","score":1,"max_possible_score":3,"max_score":4,"unknown_items":2,"no_record_items":0,"risk_category":"低～高","estimated_risk":"術後噁心嘔吐機率約 21.0%–61.0%","probability":null,"items":[{"label":"女性","met":false,"source":"fhir","evidence":"male"},{"label":"不吸菸","met":null,"source":"missing","evidence":"FHIR 無吸菸狀態"},{"label":"PONV 或暈動症病史","met":null,"source":"missing","evidence":"問卷未填"},{"label":"術後使用鴉片類藥物","met":true,"source":"request","evidence":null}],"note":"2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","reference":"Apfel CC, Anesthesiology 1999"}],"airway":["Mallampati 2 級（問卷），未達困難插管警示門檻","FHIR 與問卷中沒有困難氣道危險因子的紀錄，不代表氣道正常；須實際評估張口度、頸部活動度等"],"alerts":[{"severity":"high","category":"藥物交互作用","message":"同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能"},{"severity":"moderate","category":"過敏","message":"FHIR 沒有過敏紀錄，這不代表沒有過敏，請直接詢問病人"},{"severity":"moderate","category":"資料缺漏","message":"查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無 Hb 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"查無 血小板 檢驗結果"},{"severity":"info","category":"資料缺漏","message":"糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗"},{"severity":"info","category":"資料缺漏","message":"查無血壓或 SpO2 紀錄"},{"severity":"info","category":"資料缺漏","message":"查無身高/體重，無法計算 BMI"}],"medication_advice":[{"medication":"empagliflozin 10mg daily","category":"sglt2_inhibitor","advice":"SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；複方製劑同樣適用"},{"medication":"Lisinopril 10 MG、losartan 50mg daily","category":"ace_inhibitor_arb","advice":"ACEI/ARB 術前是否停用，現有證據不一致，請依院內規範與病人狀況決定；續用時留意誘導後低血壓"},{"medication":"torsemide 10mg daily","category":"diuretic","advice":"利尿劑手術當日早晨通常停用，注意電解質"}],"fasting_instructions":["清流質（水、無渣果汁、黑咖啡/茶）：術前 2 小時前可飲用","母乳：術前 4 小時","配方奶、非人乳、輕食：術前 6 小時","油炸、高脂或肉類餐點：術前 8 小時","糖尿病病人可能有胃輕癱，注意吸入風險；禁食期間監測血糖"],"summary":"【研究原型，不可用於真實病人照護】\n【病人】Arunoday Saikia（男，62 歲）\n【手術】腹腔鏡大腸切除，2026-10-01\n【相關病史】腎臟疾病（慢性腎病/腎病變）、糖尿病\n【ASA】至少 ASA III（依紀錄推得的最低等級，實際可能更高，待醫師判定）\n【RCRI】1–2/6 分，風險 中，術後 30 天心肌梗塞、心跳停止或死亡約 6.0%–10.1%\n【STOP-BANG】4–8/8 分，風險 中～高\n【Apfel PONV】1–3/4 分，風險 低～高，術後噁心嘔吐機率約 21.0%–61.0%\n【重要警示】同時使用 ACEI 與 ARB（Lisinopril 10 MG、losartan 50mg daily）：雙重 RAAS 阻斷增加高血鉀與急性腎損傷風險；請與處方醫師確認是否為換藥後未停用的重複紀錄，並於術前檢驗 K 與腎功能\n【注意事項】FHIR 沒有過敏紀錄，這不代表沒有過敏，請直接詢問病人；查無 Creatinine、K 檢驗結果；病人有腎臟疾病、Lisinopril 10 MG、losartan 50mg daily、torsemide 10mg daily、empagliflozin 10mg daily，建議術前檢驗\n【氣道】Mallampati 2 級（問卷），未達困難插管警示門檻；FHIR 與問卷中沒有困難氣道危險因子的紀錄，不代表氣道正常；須實際評估張口度、頸部活動度等\n【用藥調整】empagliflozin 10mg daily：SGLT2 抑制劑術前 3 天停藥（ertugliflozin 4 天），注意正常血糖性酮酸中毒；複方製劑同樣適用；Lisinopril 10 MG、losartan 50mg daily：ACEI/ARB 術前是否停用，現有證據不一致，請依院內規範與病人狀況決定；續用時留意誘導後低血壓；torsemide 10mg daily：利尿劑手術當日早晨通常停用，注意電解質\n【資料限制】查無 Hb 檢驗結果；查無 血小板 檢驗結果；糖尿病病人查無 HbA1c / 血糖結果，建議術前檢驗；查無血壓或 SpO2 紀錄；查無身高/體重，無法計算 BMI；RCRI：1 項資料不足（術前 Creatinine > 2.0 mg/dL），分數以範圍表示；4 項因 FHIR 無紀錄暫視為陰性（缺血性心臟病、心衰竭病史、腦血管疾病病史、使用胰島素治療），請於訪視確認；STOP-BANG：4 項資料不足（T 白天疲倦、O 被觀察到呼吸中止、P 高血壓（或接受治療）、B BMI > 35），分數以範圍表示；Apfel PONV：2 項資料不足（不吸菸、PONV 或暈動症病史），分數以範圍表示","narrative":null,"write_back":null,"provenance":{"assessment_id":"975424c5-6928-4ce0-b5f5-e73ec2a2bb01","generated_at":"2026-12-24T08:55:13.305182Z","rules_version":"2.0.0","method":"規則式程式（非生成式 AI）"},"disclaimer":"研究原型，未經臨床驗證，不可用於真實病人照護。本評估由規則式程式依 FHIR 紀錄自動產生，可能遺漏或誤判；ASA 分級與所有建議須由麻醉科醫師親自確認，不能取代臨床判斷。"}</script>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -403,7 +414,7 @@ td.result { white-space: nowrap; }
   const MET = (m) => (m === true ? "符合" : m === false ? "不符合" : "未知");
   const SEX = { male: "男", female: "女", other: "其他", unknown: "未知" };
   const MED_CAT = {
-    vitamin_k_antagonist: "Warfarin", doac: "DOAC", heparin: "Heparin/LMWH", antiplatelet: "抗血小板",
+    vitamin_k_antagonist: "Warfarin", doac: "DOAC", heparin: "Heparin/LMWH", fondaparinux: "Fondaparinux", antiplatelet: "抗血小板",
     insulin: "胰島素", sglt2_inhibitor: "SGLT2 抑制劑", glp1_agonist: "GLP-1 促效劑", oral_hypoglycemic: "口服降血糖",
     ace_inhibitor_arb: "ACEI / ARB", beta_blocker: "β 阻斷劑", diuretic: "利尿劑", statin: "Statin",
     maoi: "MAOI", systemic_corticosteroid: "類固醇",
@@ -415,6 +426,14 @@ td.result { white-space: nowrap; }
     valvular_heart_disease: "瓣膜疾病", pulmonary_hypertension: "肺高壓", cirrhosis: "肝硬化", pacemaker: "心律調節器",
     obesity: "肥胖", pregnancy: "懷孕", malignant_hyperthermia: "惡性高熱", difficult_airway: "困難氣道",
     ponv_history: "PONV 病史", motion_sickness: "暈動症",
+    sepsis_shock: "敗血症/休克", acute_respiratory_failure: "急性呼吸衰竭", dic: "DIC", bleeding_disorder: "出血疾病",
+    venous_thromboembolism: "靜脈血栓", aortic_disease: "主動脈疾病", myasthenia_gravis: "重症肌無力",
+    muscular_dystrophy: "肌肉病變", epilepsy: "癲癇", adrenal_disease: "腎上腺疾病",
+  };
+  const LAB_ZH = {
+    height: "身高", weight: "體重", bmi: "BMI", systolic_bp: "收縮壓", diastolic_bp: "舒張壓", heart_rate: "心率", spo2: "SpO2",
+    respiratory_rate: "呼吸速率", temperature: "體溫", hemoglobin: "Hb", platelets: "血小板", inr: "INR", aptt: "aPTT",
+    potassium: "K", sodium: "Na", creatinine: "Creatinine", egfr: "eGFR", glucose: "血糖", hba1c: "HbA1c", lvef: "LVEF",
   };
   // 各分數的風險區間（與後端 scoring.py 一致）
   const ZONES = {
@@ -424,26 +443,33 @@ td.result { white-space: nowrap; }
   };
   const riskClass = (txt) => {
     const t = String(txt || "");
-    if (t.startsWith("高") || t.endsWith("高")) return "high";
+    if (t.includes("高")) return "high";
     if (t.includes("中")) return "mid";
     if (t.startsWith("低")) return "low";
     return "";
   };
   const QUESTIONS = [
-    ["snoring", "大聲打鼾（S）", true],
-    ["tired", "白天疲倦嗜睡（T）", null],
-    ["observed_apnea", "被觀察到睡眠呼吸中止（O）", null],
-    ["history_ponv", "過去術後噁心嘔吐", null],
-    ["motion_sickness", "暈車、暈船", null],
+    ["snoring", "大聲打鼾（S）"],
+    ["tired", "白天疲倦嗜睡（T）"],
+    ["observed_apnea", "被觀察到睡眠呼吸中止（O）"],
+    ["history_ponv", "過去術後噁心嘔吐"],
+    ["motion_sickness", "暈車、暈船"],
   ];
 
   // ---------- 問卷三態選項 ----------
-  $("questions").innerHTML = QUESTIONS.map(([key, label, def]) => `
+  const SURGERY_QUESTIONS = [
+    ["high_risk_surgery", "RCRI 高風險手術（腹腔、胸腔、鼠蹊上血管）"],
+    ["postoperative_opioids", "術後預期使用鴉片類止痛"],
+  ];
+  // 一律預設「未答」：沒有人回答過的問題不能替病人填答案
+  const triRow = ([key, label]) => `
     <div class="qrow"><span>${label}</span>
       <span class="tri" role="radiogroup" aria-label="${label}">
         ${[["yes", "是"], ["no", "否"], ["", "未答"]].map(([v, t]) => `
-          <label><input type="radio" name="q_${key}" value="${v}" ${(def === true && v === "yes") || (def === null && v === "") ? "checked" : ""}><span>${t}</span></label>`).join("")}
-      </span></div>`).join("");
+          <label><input type="radio" name="q_${key}" value="${v}" ${v === "" ? "checked" : ""}><span>${t}</span></label>`).join("")}
+      </span></div>`;
+  $("questions").innerHTML = QUESTIONS.map(triRow).join("");
+  $("surgeryQuestions").innerHTML = SURGERY_QUESTIONS.map(triRow).join("");
 
   // ---------- 渲染 ----------
   function render(r) {
@@ -458,12 +484,12 @@ td.result { white-space: nowrap; }
       </dl>`;
 
     // ASA
-    const roman = (r.asa.label.match(/ASA\s+([IVX]+)/) || [])[1] || r.asa.suggested_class;
+    const roman = (r.asa.label.match(/ASA\s+([IVX]+)/) || [])[1];
     $("asa").innerHTML = `
-      <div class="asa-class">${esc(roman)}${r.asa.emergency ? " E" : ""}<small>ASA</small></div>
+      <div class="asa-class">${esc(roman || "?")}${r.asa.emergency ? " E" : ""}<small>${roman ? "至少 ASA" : "無法判定"}</small></div>
       <div class="asa-badges">
-        <span class="badge">待醫師確認</span>
-        ${r.asa.needs_review ? '<span class="badge mid">需人工判讀</span>' : ""}
+        <span class="badge">待醫師判定</span>
+        ${r.asa.needs_review ? '<span class="badge mid">有待確認事項</span>' : ""}
         ${r.asa.emergency ? '<span class="badge high">緊急手術</span>' : ""}
       </div>
       <ul>${r.asa.reasons.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
@@ -478,7 +504,10 @@ td.result { white-space: nowrap; }
             <span class="cat">${esc(a.category)}</span>
             <p>${esc(a.message)}</p></div>`;
         }).join("")
-      : '<p class="empty">沒有高或中等級的警示。</p>';
+      : '<p class="empty">規則沒有觸發警示。這不代表沒有風險。</p>';
+
+    const src = (x) => (x ? `<span class="muted mono">${esc(x)}</span>` : "");
+    const noScores = '<p class="empty">未計算：成人評分不適用於這位病人。</p>';
 
     // 分數：離散格子，實心＝已確認，斜線＝資料不足可能為陽性
     $("scores").innerHTML = r.scores.map((sc) => {
@@ -501,7 +530,7 @@ td.result { white-space: nowrap; }
         </div>
         ${sc.estimated_risk ? `<div class="est">${esc(sc.estimated_risk)}</div>` : ""}
       </div>`;
-    }).join("");
+    }).join("") || noScores;
 
     // 評分明細
     $("t-items").innerHTML = r.scores.map((sc) => `
@@ -516,29 +545,41 @@ td.result { white-space: nowrap; }
           <td class="muted">${esc(i.evidence || "")}</td></tr>`).join("")}</tbody>
       </table></div>
       ${sc.note ? `<p class="note">${esc(sc.note)}</p>` : ""}
-      ${sc.reference ? `<p class="note">參考：${esc(sc.reference)}</p>` : ""}`).join("");
+      ${sc.reference ? `<p class="note">參考：${esc(sc.reference)}</p>` : ""}`).join("") || noScores;
 
     // 用藥
     $("meds").innerHTML = r.medication_advice.length
       ? `<div class="table-wrap"><table><thead><tr><th>類別</th><th>藥物</th><th>建議</th></tr></thead><tbody>
           ${r.medication_advice.map((m) => `<tr><td style="white-space:nowrap">${esc(MED_CAT[m.category] || m.category)}</td>
             <td>${esc(m.medication)}</td><td>${esc(m.advice)}</td></tr>`).join("")}</tbody></table></div>`
-      : '<p class="empty">沒有需要調整的用藥。</p>';
+      : '<p class="empty">沒有可提供建議的用藥。未辨識的用藥請看下方清單。</p>';
+    $("medAll").innerHTML = p.medications.map((m) => `<li><span class="grow">${esc(m.name)}</span>
+      ${m.categories.map((k) => `<span class="badge">${esc(MED_CAT[k] || k)}</span>`).join("")}
+      ${m.topical ? '<span class="badge">局部用藥</span>' : m.categories.length ? "" : '<span class="badge high">未辨識，未檢查停藥</span>'}
+      ${(m.sources.length ? m.sources : [m.source]).map(src).join(" ")}</li>`).join("") || '<li class="muted">FHIR 中沒有用藥紀錄（不代表沒有用藥）</li>';
     $("fastExtra").innerHTML = r.fasting_instructions.slice(4).map((x) => `<li>${esc(x)}</li>`).join("");
     $("airway").innerHTML = r.airway.map((x) => `<li>${esc(x)}</li>`).join("") || '<li class="muted">無資料</li>';
 
     // 病史
     const condRow = (c) => `<li><span class="grow">${esc(c.text)}</span>
       ${c.categories.map((k) => `<span class="badge">${esc(COND_ZH[k] || k)}</span>`).join("")}
-      ${c.categories.length ? "" : '<span class="badge">未分類</span>'}</li>`;
+      ${c.unconfirmed ? '<span class="badge mid">未確診</span>' : c.categories.length ? "" : '<span class="badge mid">未辨識</span>'}
+      ${src(c.source)}</li>`;
     const act = p.conditions.filter((c) => c.active), inact = p.conditions.filter((c) => !c.active);
     $("hxActive").innerHTML = act.map(condRow).join("") || '<li class="muted">FHIR 中沒有目前診斷</li>';
     $("hxInactive").innerHTML = inact.map(condRow).join("") || '<li>無</li>';
     $("allergies").innerHTML = p.allergies.length
       ? p.allergies.map((a) => `<li><span class="grow">${esc(a.substance)}${a.reactions.length ? `（${esc(a.reactions.join("、"))}）` : ""}</span>
-          ${a.criticality === "high" ? '<span class="badge high">高危險</span>' : ""}
-          ${a.anesthesia_relevant ? '<span class="badge mid">麻醉相關</span>' : ""}</li>`).join("")
+          ${a.severe ? '<span class="badge high">嚴重</span>' : ""}
+          ${a.anesthesia_relevant ? '<span class="badge mid">麻醉相關</span>' : ""} ${src(a.source)}</li>`).join("")
+      : p.allergy_status === "none_known" ? "<li>FHIR 記載無已知過敏</li>"
       : '<li class="muted">FHIR 中沒有過敏紀錄（無紀錄不等於無過敏）</li>';
+    const labs = Object.entries(p.measurements);
+    $("labs").innerHTML = labs.length
+      ? `<div class="table-wrap"><table><thead><tr><th>項目</th><th>數值</th><th>日期</th><th>出處</th></tr></thead><tbody>
+          ${labs.map(([k, m]) => `<tr><td>${esc(LAB_ZH[k] || k)}</td><td class="num">${esc(m.value)} ${esc(m.unit)}</td>
+            <td class="num">${esc(m.effective || "不明")}${m.days_old > 0 ? `（${m.days_old} 天前）` : ""}</td><td>${src(m.source)}</td></tr>`).join("")}</tbody></table></div>`
+      : '<p class="empty">FHIR 中沒有可採用的檢驗或生命徵象。</p>';
     const limits = [
       ...r.alerts.filter((a) => a.severity === "info").map((a) => a.message),
       ...p.unclassified_conditions.map((c) => `未能自動分類：${c}`),
@@ -547,7 +588,16 @@ td.result { white-space: nowrap; }
     $("limits").innerHTML = limits.map((x) => `<li>${esc(x)}</li>`).join("") || "<li>無</li>";
 
     $("summaryText").textContent = r.summary;
-    $("disclaimer").textContent = r.disclaimer;
+    const pv = r.provenance;
+    $("disclaimer").textContent = r.disclaimer + (pv ? ` 產生方式：${pv.method}；規則版本 ${pv.rules_version}；評估編號 ${pv.assessment_id}。` : "");
+  }
+
+  // 換病人或評估失敗時清空畫面，避免把前一位病人的結果看成這一位
+  const RESULT_IDS = ["context", "alerts", "scores", "t-items", "meds", "medAll", "fastExtra", "airway", "hxActive", "hxInactive",
+    "allergies", "labs", "limits", "summaryText", "disclaimer"];
+  function clearResult() {
+    RESULT_IDS.forEach((id) => { $(id).textContent = ""; });
+    $("asa").innerHTML = '<p class="empty">尚無結果</p>';
   }
 
   // ---------- 分頁 ----------
@@ -576,10 +626,10 @@ td.result { white-space: nowrap; }
       surgery: {
         procedure: $("procedure").value.trim() || null,
         scheduled_date: $("sdate").value || null,
-        high_risk_surgery: $("highrisk").checked,
+        high_risk_surgery: triVal("high_risk_surgery"),
         emergency: $("emergency").checked,
         anesthesia_type: $("atype").value,
-        postoperative_opioids: $("opioids").checked ? true : null,
+        postoperative_opioids: triVal("postoperative_opioids"),
       },
       questionnaire: {
         ...Object.fromEntries(QUESTIONS.map(([k]) => [k, triVal(k)])),
@@ -613,6 +663,7 @@ td.result { white-space: nowrap; }
     if (key) headers.Authorization = `Bearer ${key}`;
     $("runBtn").disabled = true; $("runBtn").textContent = "評估中…";
     document.body.classList.add("loading");
+    clearResult(); setMode(false); $("mode").textContent = "讀取中";
     setStatus("正在讀取 FHIR 資料並計算…");
     try {
       const res = await fetch(`${API_BASE}assessments`, { method: "POST", headers, body: JSON.stringify(req), credentials: "same-origin" });
@@ -630,13 +681,18 @@ td.result { white-space: nowrap; }
       render(body); setMode(true);
       setStatus(`已完成 ${new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit" })}`, "ok");
     } catch (e) {
-      const msg = e instanceof TypeError ? "無法連線評估服務。請確認服務已啟動，畫面仍顯示上一次的結果。" : e.message;
+      const msg = e instanceof TypeError ? "無法連線評估服務。請確認服務已啟動。" : e.message;
+      clearResult(); $("mode").textContent = "沒有結果";
       setStatus(msg, "err");
     } finally {
       $("runBtn").disabled = false; $("runBtn").textContent = "執行評估";
       document.body.classList.remove("loading");
     }
   }
+  // 問卷答案屬於特定病人：換 ID 就清掉
+  const resetAnswers = () => { const key = $("apikey").value; $("caseForm").reset(); $("apikey").value = key; };
+  resetAnswers();
+  $("pid").addEventListener("input", resetAnswers);
   $("runForm").addEventListener("submit", run);
   $("caseForm").addEventListener("submit", run);
 

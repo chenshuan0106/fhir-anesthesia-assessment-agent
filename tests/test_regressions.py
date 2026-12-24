@@ -73,15 +73,17 @@ def test_asa_no_longer_contradicts_history():
     assert any("糖尿病合併腎臟疾病" in x for x in r.asa.reasons)
     assert not any("未發現系統性疾病" in x for x in r.asa.reasons)
     # 未分類的臨床診斷需人工確認；社會性 finding 不列入
-    assert r.asa.needs_review
+    assert r.asa.needs_review and r.asa.label == "至少 ASA III"
     assert r.patient.unclassified_conditions == ["Chronic sinusitis (disorder)"]
+    # 非疾病的 finding 不影響分級，但仍要列出
+    assert "Prediabetes (finding)" in r.patient.other_findings
 
 
 def test_asa_one_is_flagged_as_unverified():
     snap = build_snapshot({"resourceType": "Patient", "id": "x"}, [], [], [], [], REF)
     r = assess_snapshot(snap, AssessmentRequest(patient_id="x"))
-    assert r.asa.suggested_class == 1 and r.asa.needs_review
-    assert "無紀錄不等於無疾病" in r.asa.reasons[0]
+    assert r.asa.suggested_class is None and r.asa.needs_review
+    assert "沒有紀錄不等於沒有疾病" in r.asa.reasons[0]
     assert "不代表病人無疾病" in r.summary
 
 

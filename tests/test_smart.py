@@ -149,7 +149,7 @@ def test_logout_ends_session(smart_env):
 def test_invalid_state_and_denied_authorization(smart_env):
     client, auth, _ = smart_env
     r = client.get("/smart/callback", params={"code": "x", "state": "forged"})
-    assert r.status_code == 400 and "逾時或無效" in r.text
+    assert r.status_code == 400 and "與這個瀏覽器不符" in r.text
     r = client.get("/smart/callback", params={"error": "access_denied", "error_description": "user said no"})
     assert r.status_code == 400 and "user said no" in r.text
 
@@ -182,7 +182,8 @@ def test_unreachable_server_shows_error_page(settings):
 
     app_module.app.dependency_overrides[app_module.get_smart] = lambda: SmartManager(transport=httpx.MockTransport(refuse))
     try:
-        r = TestClient(app_module.app, follow_redirects=False).get("/smart/launch", params={"iss": "http://nowhere.test/fhir"})
+        app_module.app.dependency_overrides[app_module.get_settings] = lambda: settings
+        r = TestClient(app_module.app, follow_redirects=False).get("/smart/launch", params={"iss": settings.fhir_base_url})
     finally:
         app_module.app.dependency_overrides.clear()
     assert r.status_code == 502 and "無法連線" in r.text
@@ -193,3 +194,20 @@ def test_pkce_pair_is_s256():
     assert 43 <= len(verifier) <= 128
     expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     assert challenge == expected
+
+
+def test_launch_rejects_unlisted_fhir_server(smart_env):
+    client, auth, _ = smart_env
+    for iss in ("http://169.254.169.254/latest", "https://launch.smarthealthit.org.evil.test/fhir",
+                "https://launch.smarthealthit.org@evil.test/fhir", "file:///etc/passwd"):
+        assert client.get("/smart/launch", params={"iss": iss}).status_code == 403, iss
+
+
+def test_callback_must_come_from_the_browser_that_started(smart_env):
+    client, auth, _ = smart_env
+    _, q = _launch(client, auth, launch="l")
+    other = TestClient(app_module.app, follow_redirects=False)
+    r = other.get("/smart/callback", params={"code": "c", "state": q["state"]})
+    assert r.status_code == 400 and COOKIE_NAME not in r.headers.get("set-cookie", "")
+    # 原本的瀏覽器仍可完成
+    assert client.get("/smart/callback", params={"code": "c", "state": q["state"]}).status_code == 302

@@ -1,37 +1,41 @@
 """麻醉評估 agent：蒐集 FHIR 資料 → 計算風險 → 產生摘要 →（可選）寫回 FHIR。"""
 from __future__ import annotations
 
-import logging
-from datetime import date
+import uuid
+from datetime import date, datetime, timezone
 from typing import Optional
 
 import httpx
 
+from . import audit, genai
 from .config import Settings
 from .extract import fetch_snapshot
 from .fhir_client import FhirClient, FhirError
 from .fhir_writer import build_transaction, created_locations
-from .models import AssessmentRequest, AssessmentResult, PatientSnapshot, WriteBackResult
-from .narrative import build_summary, dify_narrative
+from .models import AssessmentRequest, AssessmentResult, PatientSnapshot, Provenance, WriteBackResult
+from .narrative import build_summary
 from .scoring import (
     airway_flags,
     apfel,
     build_alerts,
     fasting_instructions,
+    is_minor,
     medication_advice,
     rcri,
     stop_bang,
     suggest_asa,
 )
 
-log = logging.getLogger(__name__)
-
 
 def assess_snapshot(snapshot: PatientSnapshot, req: AssessmentRequest) -> AssessmentResult:
     """純計算：不需網路即可由快照得到完整評估結果。"""
     asa = suggest_asa(snapshot, req.surgery)
-    sb = stop_bang(snapshot, req.questionnaire)
-    scores = [rcri(snapshot, req.surgery), sb, apfel(snapshot, req.questionnaire, req.surgery)]
+    # RCRI、STOP-BANG、Apfel 皆為成人評分
+    if is_minor(snapshot):
+        sb, scores = None, []
+    else:
+        sb = stop_bang(snapshot, req.questionnaire)
+        scores = [rcri(snapshot, req.surgery), sb, apfel(snapshot, req.questionnaire, req.surgery)]
     airway = airway_flags(snapshot, req.questionnaire, sb)
     alerts = build_alerts(snapshot, req.surgery)
     meds = medication_advice(snapshot)
@@ -43,8 +47,9 @@ def assess_snapshot(snapshot: PatientSnapshot, req: AssessmentRequest) -> Assess
         airway=airway,
         alerts=alerts,
         medication_advice=meds,
-        fasting_instructions=fasting_instructions(snapshot),
+        fasting_instructions=fasting_instructions(snapshot, req.surgery),
         summary=build_summary(snapshot, req.surgery, asa, scores, airway, alerts, meds),
+        provenance=Provenance(assessment_id=str(uuid.uuid4()), generated_at=datetime.now(timezone.utc)),
     )
 
 
@@ -58,6 +63,7 @@ class AnesthesiaAssessmentAgent:
         self.settings = settings
         self._fhir_transport = fhir_transport
         self._dify_transport = dify_transport
+        audit.configure(settings.audit_log_file)
 
     def _client(self) -> FhirClient:
         return FhirClient(
@@ -77,24 +83,18 @@ class AnesthesiaAssessmentAgent:
             result = assess_snapshot(snapshot, req)
 
             if req.include_narrative:
-                if self.settings.dify_base_url and self.settings.dify_api_key:
-                    payload = result.model_dump(
-                        mode="json", exclude={"patient": {"name", "birth_date"}, "summary": True, "disclaimer": True}
-                    )
-                    result.narrative = await dify_narrative(
-                        self.settings.dify_base_url,
-                        self.settings.dify_api_key,
-                        payload,
-                        transport=self._dify_transport,
-                    )
-                else:
-                    log.info("未設定 ANESTHESIA_DIFY_API_KEY，略過 LLM 敘述")
+                result.narrative = await genai.generate(self.settings, result, transport=self._dify_transport)
 
             if req.write_back:
-                bundle = build_transaction(snapshot, result.asa, result.scores, result.summary)
-                try:
-                    resp = await fhir.transaction(bundle)
-                    result.write_back = WriteBackResult(success=True, created=created_locations(resp))
-                except (FhirError, httpx.HTTPError) as e:
-                    result.write_back = WriteBackResult(success=False, error=str(e))
+                result.write_back = await self._write_back(fhir, result)
+        audit.record(result)
         return result
+
+    async def _write_back(self, fhir: FhirClient, result: AssessmentResult) -> WriteBackResult:
+        if not self.settings.allow_write_back:
+            return WriteBackResult(success=False, error="寫回 FHIR 預設關閉；需由管理者設定 ALLOW_WRITE_BACK=true")
+        try:
+            resp = await fhir.transaction(build_transaction(result.patient, result.asa, result.scores, result.summary))
+            return WriteBackResult(success=True, created=created_locations(resp))
+        except (FhirError, httpx.HTTPError) as e:
+            return WriteBackResult(success=False, error=str(e))

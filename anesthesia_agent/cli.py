@@ -16,9 +16,9 @@ def main() -> None:
     p.add_argument("patient_id")
     p.add_argument("--procedure")
     p.add_argument("--date", type=date.fromisoformat, help="手術日期 YYYY-MM-DD")
-    p.add_argument("--high-risk-surgery", action="store_true")
+    p.add_argument("--high-risk-surgery", action=argparse.BooleanOptionalAction, help="未指定視為未知")
     p.add_argument("--emergency", action="store_true")
-    p.add_argument("--anesthesia", default="general", choices=["general", "regional", "neuraxial", "sedation", "unknown"])
+    p.add_argument("--anesthesia", default="unknown", choices=["general", "regional", "neuraxial", "sedation", "unknown"])
     p.add_argument("--opioids", action="store_true", help="術後預期使用鴉片類藥物")
     p.add_argument("--mallampati", type=int, choices=[1, 2, 3, 4])
     p.add_argument("--narrative", action="store_true", help="呼叫 Dify 產生敘述")
@@ -45,8 +45,11 @@ def main() -> None:
         print(json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2))
         return
     print(result.summary)
-    if result.narrative:
-        print("\n" + result.narrative)
+    if n := result.narrative:
+        if n.text:
+            print(f"\n【{n.label}｜模型：{n.model}（{n.deployment}）】\n{n.text}")
+        else:
+            print(f"\n生成式 AI 敘述未提供（{n.status}）：{'；'.join(n.reasons)}")
     if result.write_back:
         print(f"\n寫回 FHIR：{'成功 ' + ', '.join(result.write_back.created) if result.write_back.success else '失敗 ' + (result.write_back.error or '')}")
     print(f"\n{result.disclaimer}")

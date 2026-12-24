@@ -14,11 +14,23 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
+from anesthesia_agent import audit
 from anesthesia_agent.agent import AnesthesiaAssessmentAgent
 from anesthesia_agent.config import Settings
 from anesthesia_agent.fhir_client import FhirError
 from anesthesia_agent.models import AssessmentRequest, AssessmentResult, PatientSnapshot
-from anesthesia_agent.smart import COOKIE_NAME, DEFAULT_SCOPES, SmartError, SmartManager, SmartSession
+from anesthesia_agent.smart import (
+    COOKIE_NAME,
+    DEFAULT_SCOPES,
+    PENDING_TTL,
+    STATE_COOKIE,
+    SmartError,
+    SmartManager,
+    SmartSession,
+    iss_allowed,
+)
+
+audit.protect_logs()
 
 app = FastAPI(
     title="FHIR Anesthesia Assessment Agent",
@@ -152,6 +164,10 @@ async def openapi_for_dify(request: Request, settings: Settings = Depends(get_se
         description=app.description,
         routes=[r for r in app.routes if getattr(r, "tags", None) == ["assessment"]],
     )
+    # 由 LLM 呼叫時不提供寫回與再次呼叫生成式 AI 的選項
+    fields = schema["components"]["schemas"]["AssessmentRequest"]["properties"]
+    for name in ("write_back", "include_narrative"):
+        fields.pop(name, None)
     schema["servers"] = [{"url": settings.public_base_url or str(request.base_url).rstrip("/")}]
     return schema
 
@@ -180,10 +196,13 @@ async def smart_launch(
     smart: SmartManager = Depends(get_smart),
 ) -> Response:
     """EHR launch（帶 iss 與 launch）或 standalone launch（只帶 iss，或都不帶則用 FHIR_BASE_URL）。"""
+    iss = iss or settings.fhir_base_url
+    if not iss_allowed(iss, (settings.fhir_base_url, *settings.smart_allowed_iss)):
+        return _smart_error_page("這個 FHIR 伺服器不在允許清單，請由管理者加入 SMART_ALLOWED_ISS", 403)
     redirect_uri = settings.smart_redirect_uri or str(request.url_for("smart_callback"))
     try:
-        url = await smart.authorize_url(
-            iss or settings.fhir_base_url,
+        url, state = await smart.authorize_url(
+            iss,
             redirect_uri,
             settings.smart_client_id,
             settings.smart_scopes or DEFAULT_SCOPES,
@@ -191,7 +210,11 @@ async def smart_launch(
         )
     except SmartError as e:
         return _smart_error_page(str(e), 502)
-    return RedirectResponse(url, status_code=302)
+    resp = RedirectResponse(url, status_code=302)
+    resp.set_cookie(
+        STATE_COOKIE, state, max_age=PENDING_TTL, httponly=True, samesite="lax", secure=request.url.scheme == "https"
+    )
+    return resp
 
 
 @app.get("/smart/callback", include_in_schema=False, name="smart_callback")
@@ -208,6 +231,9 @@ async def smart_callback(
         return _smart_error_page(f"授權未完成：{error_description or error}")
     if not code or not state:
         return _smart_error_page("缺少授權碼，請從 EHR 重新啟動")
+    # 必須由發起授權的同一個瀏覽器完成，避免被誘導登入他人的工作階段而看錯病人
+    if not hmac.compare_digest(request.cookies.get(STATE_COOKIE, "").encode(), state.encode()):
+        return _smart_error_page("授權流程與這個瀏覽器不符或已逾時，請從 EHR 重新啟動")
     try:
         sid = await smart.complete(code, state, settings.smart_client_id)
     except SmartError as e:
@@ -222,6 +248,7 @@ async def smart_callback(
         samesite="lax",
         secure=request.url.scheme == "https",
     )
+    resp.delete_cookie(STATE_COOKIE)
     return resp
 
 

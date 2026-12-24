@@ -9,7 +9,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .models import AsaResult, PatientSnapshot, ScoreResult
-from .terminology import ASA_SNOMED, SNOMED
 
 AGENT_DEVICE_DISPLAY = "FHIR Anesthesia Assessment Agent"
 MAX_BASIS = 50
@@ -41,7 +40,14 @@ def build_transaction(
     performer = {"display": AGENT_DEVICE_DISPLAY}
     asa_url = f"urn:uuid:{uuid.uuid4()}"
     ra_url = f"urn:uuid:{uuid.uuid4()}"
-    code, display = ASA_SNOMED[asa.suggested_class]
+    if asa.suggested_class is None:
+        asa_value: dict[str, Any] = {"dataAbsentReason": {
+            "coding": [{"system": "http://terminology.hl7.org/CodeSystem/data-absent-reason", "code": "unknown"}],
+            "text": asa.label,
+        }}
+    else:
+        # 只能確定「至少」此等級，不給代碼，避免下游系統當成確定的分級
+        asa_value = {"valueCodeableConcept": {"text": asa.label}}
 
     asa_obs = {
         "resourceType": "Observation",
@@ -57,10 +63,7 @@ def build_transaction(
         "effectiveDateTime": ts,
         "issued": ts,
         "performer": [performer],
-        "valueCodeableConcept": {
-            "coding": [{"system": SNOMED, "code": code, "display": display}],
-            "text": asa.label,
-        },
+        **asa_value,
         "note": [{"text": "系統建議，待麻醉科醫師確認。依據：" + "；".join(asa.reasons)}],
         "interpretation": [{"text": "需人工判讀" if asa.needs_review else "系統建議"}],
     }
